@@ -30,7 +30,7 @@ except ImportError:
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "1.34.1"
+APP_VERSION = "1.34.2"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the Pico automatically. Or e.g. "COM10" / "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -6830,7 +6830,7 @@ const TROUBLE=[
     "Unplug the USB cable, wait 5 seconds, plug it back in. The app finds the box by itself.",
     "Try another USB port. Still not? Close the app window and start the app again."],true],
   ["Two buttons \"went off together\"","A red fault in the button test, e.g. Lane 1 and Lane 2 under 1 ms apart.",[
-    "Check System › Kit owner › Updates › Versions says timing box program v2.9 or later – it ignores electrical spikes between wires.",
+    "Check System › Kit owner › Updates says timing box program v2.9 or later – it ignores electrical spikes between wires.",
     "Each button needs its own ground wire straight to the ground block. A ground that runs through another button makes both go off together.",
     "Check the two signal wires aren't touching – at the Pico, Lane 1 (pin 4) and Lane 2 (pin 5) sit side by side: look for a solder bridge or a stray strand.",
     "Fix it, then end the test and start a new one."]],
@@ -8897,8 +8897,8 @@ function renderSystem(){
       G={event:"",race:"",box:"",venue:"",people:"",screens:"",upd:"",net:"",results:"",email:"",power:"",owner:""};
       const ownLocked=!!(st.owner&&st.owner.set&&!st.owner.open);
       if(master&&st.update&&ownLocked){ const u=st.update;
-        G.upd+=row("Timing app", `v${esc(u.current)}${u.newer?` · <b class="okb">v${esc(u.latest)} is out</b>`:""} · <span class="mute">the owner installs updates</span>`,
-          `<button class="btn" onclick="ownerSheet('open')">Unlock</button>`); }
+        G.upd+=row("Timing app", `v${esc(u.current)}${u.newer?` · <b class="okb">v${esc(u.latest)} is out</b> · <span class="mute">the owner installs updates</span>`:u.latest?` · <span class="ok">up to date</span>`:""}`,
+          u.newer?`<button class="btn" onclick="ownerSheet('open')">Unlock</button>`:""); }
       else if(master&&st.update){ const u=st.update;
         G.upd+=row("Timing app", u.newer?`<b class="okb">New version v${esc(u.latest)} available</b>${u.notes.length?`<ul class="snotes">${u.notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`:""}`
             :`v${esc(u.current)}${u.latest?` · <span class="ok">up to date</span>${u.checked?" (checked "+esc(u.checked)+")":""}`:""}${u.msg?`<div class="warn" style="margin-top:4px">${esc(u.msg)}</div>`:""}`,
@@ -8961,7 +8961,7 @@ function renderSystem(){
         if(master&&!ownLocked) G.upd+=row("Updates key", st.upd_key?`<span class="ok">Set</span><span class="mute"> · updates come from the private repository</span>`
             :`<span class="mute">Not set – only needed once the GitHub repository is private</span>`,
           `<button class="btn" onclick="keySheet()">${st.upd_key?"Change":"Add"}</button>${st.upd_key?`<button class="btn" onclick="askYes('Remove the updates key? Updates stop working if the repository is private.',()=>keyDo(''),'Yes, remove')">Remove</button>`:""}`);
-        G.upd+=row("Versions", `App v${esc(st.app)} · timing box program v${esc(st.fw||"?")}${st.port?" on "+esc(st.port):""}`, "");
+        if(!st.pico_upd) G.upd+=row("Timing box program", st.connected?`v${esc(st.fw||"?")}${st.port?`<div class="mute" style="font-size:13px">USB ${esc(st.port)}</div>`:""}`:`<span class="mute">Not connected</span>`, "");
         if(master) G.owner+=row("Hire-out reset", !(st.owner&&st.owner.set)?`<span class="mute">Set an owner PIN first – then this gets the kit ready for the next hirer</span>`
             :`<span class="mute">Ready for the next hirer: saves today, then clears results, officials, the timing desk PIN, the join-card Wi-Fi and the club name</span>`,
           st.owner&&st.owner.set?`<button class="btn red" ${racing?"disabled":""} onclick="hireSheet()">Reset for next hire</button>`:"");
@@ -9061,12 +9061,14 @@ function picoRow(row,racing,ownLocked){ const p=st.pico_upd, busy=!!p.busy, dis=
     :p.newer&&p.app_first?`<b>New timing box program v${esc(p.latest)}</b><span class="mute"> · now v${esc(p.current||"?")} · update the app to v${esc(p.app_first)} first (Timing app, just above), then this one</span>`
     :p.newer?`<b class="okb">New timing box program v${esc(p.latest)}</b><span class="mute"> · now v${esc(p.current||"?")}</span>`
     :`v${esc(p.current||"?")}${p.latest?` · <span class="ok">up to date</span>`:""}`;
+  const port=st.port&&st.connected?`<div class="mute" style="font-size:13px">USB ${esc(st.port)}</div>`:"";
   const msg=p.msg?`<div class="${/^Timing box (updated to|back on)/.test(p.msg)?"ok":"warn"}" style="margin-top:4px">${esc(p.msg)}</div>`:"";
   let b="";
-  if(ownLocked&&(p.newer||p.prev)) b=`<button class="btn" onclick="ownerSheet('open')">Unlock</button>`;
+  if(ownLocked&&p.newer) b=`<button class="btn" onclick="ownerSheet('open')">Unlock</button>`;
+  else if(ownLocked) b="";
   else { if(p.newer&&st.connected&&!p.app_first) b+=`<button class="btn pri" ${dis} onclick="picoAsk()">Update</button>`;
     if(p.prev&&st.connected) b+=`<button class="btn" ${dis} onclick="picoBack()">Go back to v${esc(p.prev)}</button>`; }
-  return row("Timing box program", stt+msg+(racing&&p.newer&&!p.app_first?`<div class="mute" style="font-size:13px">Update after the race</div>`:""), b, p.newer&&!busy&&!p.app_first?"hi":""); }
+  return row("Timing box program", stt+port+msg+(racing&&p.newer&&!p.app_first?`<div class="mute" style="font-size:13px">Update after the race</div>`:""), b, p.newer&&!busy&&!p.app_first?"hi":""); }
 function picoAsk(){ const p=st.pico_upd;
   askYes(`Update the timing box to v${p.latest}? It takes about a minute and the buttons don't work meanwhile. Don't unplug it. If the new program doesn't start, the old one goes back by itself.`,
     ()=>post("/api/pico_update",{install:true}),"Yes, update",false); }
