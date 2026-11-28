@@ -30,7 +30,7 @@ except ImportError:
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "1.34.0"
+APP_VERSION = "1.34.1"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the Pico automatically. Or e.g. "COM10" / "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -6721,7 +6721,7 @@ function renderRace(){
 function raceWarnings(){
   let h="", pre="";
   if(st.silent) h+=`<div class="bad-warn">Timing box not responding – check its USB cable. The last few seconds may not have been recorded here.</div>`;
-  if(st.practice) pre+=`<div class="practice">PRACTICE MODE – races are not saved here or sent to the LiveHeats list.${st.min_leg_s<15?` Crews can press again after ${st.min_leg_s} s.`:""}</div>`;
+  if(st.practice) pre+=`<div class="practice">PRACTICE MODE – races are not saved${isBasic()?"":" here or sent to the LiveHeats list"}.${st.min_leg_s<15?` Crews can press again after ${st.min_leg_s} s.`:""}</div>`;
   if(st.estop&&st.estop.stopped&&!st.estop.on&&st.state!=="RACING"&&st.official) h+=`<div class="bad-warn">Race ${st.estop.stopped} was stopped by the emergency stop – re-run this heat.</div>`;
   const ms=st.marsh;
   if(ms&&st.official&&st.state!=="RACING"){ if(!ms.late&&ms.seated<ms.target) h+=`<div class="warn">Marshalling behind – ${ms.seated} of ${ms.target} heat${ms.target>1?"s":""} ready${ms.call?` · calling Heat ${ms.call}`:""}</div>`; }
@@ -6960,7 +6960,7 @@ function dayChecks(){
     const la=lanesAsk();
     if(la&&!st.test) c.push({ok:false,label:"Lanes for today",hint:la.top<la.n?`Only lanes 1–${la.top} responded in the button test`:`Lanes up to ${la.top} were pressed in the button test`,btn:`Use ${la.top} lanes`,act:`setLanes(${la.top})`,home:"Race setup"}); }
   if(!isBasic()) c.push({ok:pg.mode!=null,label:"Heats for today",hint:pg.mode==="on"?"Program on":pg.mode==="off"?"No program – heats chosen by hand":"Choose the program, or No program",btn:"Program",act:"goTab('program')",always:true,home:"Event setup"});
-  if(!isBasic()||st.practice) c.push({ok:!st.practice,label:"Practice",hint:st.practice?"On – races aren't saved":"Off – results saved",btn:st.practice?"Turn off":"Turn on",act:`post('/api/practice',{on:${!st.practice}})`,always:true,home:"Race setup"});
+  c.push({ok:!st.practice,label:"Practice",hint:st.practice?"On – races aren't saved":"Off – results saved",btn:st.practice?"Turn off":"Turn on",act:`post('/api/practice',{on:${!st.practice}})`,always:true,home:"Race setup"});
   c.push({opt:true,ok:!!(st.join&&st.join.ssid),label:"Join card",hint:st.join&&st.join.ssid?"Ready · Wi-Fi "+st.join.ssid:"Add the Wi-Fi name and password",btn:st.join&&st.join.ssid?"QR":"Add",act:st.join&&st.join.ssid?"joinSheet()":"sysGo('net')",always:true,home:"Screens and QR codes"});
   { const pp=powerProblems(); c.push({ok:!pp.length,label:"Power",hint:pp.length?pp.join(" · "):powerOkLine(),btn:"Open",act:"sysGo('power')",home:"Power"}); }
   c.push({opt:true,ok:!!(st.backup&&st.backup.ok),label:"Backup stick",hint:st.backup?(st.backup.ok?"Copied to "+st.backup.where:st.backup.msg):"Not checked yet",btn:st.backup&&st.backup.ok?"":"Check",act:"post('/api/backup',{}).then(()=>{lastKey='';render()})",home:"Results and backup"});
@@ -8983,7 +8983,7 @@ function renderSystem(){
         if(st.co_cmd||st.co) G.race+=row("Changeovers", st.co?`<b class="okb">On</b><span class="mute"> – light 1 s on, 2 s off, then on until the next driver presses</span>`:`<span class="mute">Off – one press per arrival. Turn on for teams and Taplin relays</span>`,
           `<button class="btn ${st.co?"amber":""}" ${racing?"disabled":""} onclick="setCo(${!st.co})">${st.co?"Turn off":"Turn on"}</button>`);
         else G.race+=row("Changeovers", `<span class="mute">Needs timing box program v3.13 – update it under Updates</span>`, "");
-        if(!isBasic()) G.race+=row("Practice", st.practice?`<b class="bad">On – races aren't saved</b>`:`<span class="mute">Off – results saved</span>`,
+        G.race+=row("Practice", st.practice?`<b class="bad">On – races aren't saved</b>`:`<span class="mute">Off – results saved</span>`,
           `<button class="btn ${st.practice?"pri":""}" onclick="post('/api/practice',{on:${!st.practice}})">${st.practice?"Turn off":"Turn on"}</button>`);
         // Screens and QR codes
         const qb=appBase(), qo=(h,t)=>`<button class="btn" onclick="qrSheet('${qb}/${h}','${t}')">QR</button><a class="btn" href="/${h}" target="_blank" style="text-decoration:none">Open</a>`;

@@ -1,11 +1,9 @@
 {
- "app": "1.34.0",
+ "app": "1.34.1",
  "pico": "3.13",
- "sha256": "3b15c1ffd46b816b6a13861c302cad561771c6ad1827cb5a73692ec3b14e997e",
+ "sha256": "66c5947af0a99925069c1070a2a91606e5bb379f6698b5e223292991f077abc8",
  "pico_sha256": "77fc68420c545dca0f90c82675ee0af3eee5eca935901d4a26b048cff2d74e05",
  "notes": [
-  "System tab tidied: Ready to race is a fixed list in a fixed order \u2013 Timing box, Emergency stop, Button test, Heats for today, Practice, Join card, Power, Backup stick. Fine rows stay one line; anything to fix turns orange with its button",
-  "Every setting now lives in one folder. Event day: Event setup, Race setup (mode, lanes, changeovers, practice), Timing box and buttons (incl. button test), Venue and weather (incl. GPS and tide key), Officials (incl. timing desk PIN), Screens and QR codes",
-  "Kit owner: Wi-Fi, Power, Results and backup, Email and reports (kit email + problem reports together), Updates, Owner and hire. Advanced is gone"
+  "Practice now works in Basic mode too: System \u203a Race setup and the Ready to race list. Practice races aren't saved or emailed, and crews can press again after 1 second"
  ]
 }
