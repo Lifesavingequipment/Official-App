@@ -213,7 +213,8 @@ function bPrevLine(p,phone){ if(!p) return "";
 // what's on the screen right now (desk and TV share it)
 function bNow(act){
   const s=st.state;
-  if(st.test) return {head:bHead(st.race+1,"Button test","a"),body:`<p class="bxmsg">Button test running – press every button.</p>`};
+  if(st.test) return st.learn!=null?{head:bHead(st.race+1,"Lane order","a"),body:`<p class="bxmsg">Setting the lane order – lane 1 first.</p>`}
+    :{head:bHead(st.race+1,"Button test","a"),body:`<p class="bxmsg">Button test running – press every button.</p>`};
   if(s==="RACING"){ let o=liveOrder(); if(!act) o=o.filter(x=>x.place);       // TV: the tower builds up as crews press
     if(!o.length||(!act&&!o.some(x=>x.place))) return {head:bHead(st.race+1,"Racing","r"),body:`<div class="bxbig"><span class="bxc" id="clock">${clock(st.elapsed||0)}</span></div>`};
     return {head:bHead(st.race+1,"Racing","r",`<span class="bxc" id="clock">${clock(st.elapsed||0)}</span>`),body:bRows(o,act,st.lanes.length)}; }
@@ -297,7 +298,7 @@ function raceWarnings(){
   if(ms&&st.official&&st.state!=="RACING"){ if(!ms.late&&ms.seated<ms.target) h+=`<div class="warn">Marshalling behind – ${ms.seated} of ${ms.target} heat${ms.target>1?"s":""} ready${ms.call?` · calling Heat ${ms.call}`:""}</div>`; }
   h+=tempWarn();
   if(st.faults.length&&st.state==="RACING"&&st.faults_racing)
-    h+=`<div class="bad-warn">Cable fault during race: ${esc(st.faults.join(", "))}. That lane may have a false press – check its presses after the race.</div>`;
+    h+=`<div class="bad-warn">Cable fault during race: ${esc(laneSock(st.faults.join(", ")))}. That lane may have a false press – check its presses after the race.</div>`;
   else if(st.faults.length&&st.state!=="RACING")
     h+=`<div class="warn">Check wiring: ${esc(st.faults.join(", "))} (open circuit or button held)${st.role==="master"&&st.lanes_cmd&&st.faults.some(f=>/^Lane/.test(f))?` · not using ${st.faults.filter(f=>/^Lane/.test(f)).length>1?"those lanes":"that lane"} today? <a href="#" onclick="lanesSheet();return false">Set the lanes in use</a>`:""}</div>`;
   if(st.state==="DONE"&&st.results&&!st.results.practice&&(st.official||st.role==="starter")&&!isBasic()){
@@ -322,7 +323,7 @@ function raceWarnings(){
   if(pg.lh_changed&&st.official&&st.state!=="RACING")
     h+=`<div class="warn">The LiveHeats schedule has changed. <a href="#" onclick="goTab('program');return false">Review it on the Program tab</a>.</div>`;
   if(st.state!=="RACING") pre+=lanesAskHtml();      // a question – never folded away
-  if(st.test) h+=`<div class="warn">Button test running – see the System tab. SET and GO are off until the test ends.</div>`;
+  if(st.test) h+=st.learn!=null?`<div class="warn">Setting the lane order – SET and GO are off until it's done.</div>`:`<div class="warn">Button test running – see the System tab. SET and GO are off until the test ends.</div>`;
   else if(st.has_test&&st.state!=="RACING"&&(!st.last_test||st.last_test.date!==st.today))
     h+=`<div class="warn">Button test not done today. <a href="#" onclick="goTab('system');return false">Do it on the System tab</a>.</div>`;
   else if(st.last_test&&st.last_test.date===st.today&&(st.last_test.missing.length||(st.last_test.clash||[]).length)&&st.state!=="RACING")
@@ -510,15 +511,17 @@ function powerOkLine(){ const b=st.batt, p=st.pi_temp, w=st.pwr, x=[];
   return x.length?x.join(" · "):"No readings"; }
 function dayChecks(){
   const pg=st.program||{}, lt=st.last_test, c=[];
-  c.push({ok:st.connected&&!st.faults.length,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into the Pi":st.faults.length?"Check wiring: "+st.faults.join(", "):"Connected · wiring OK",home:"Timing box and buttons"});
+  c.push({ok:st.connected&&!st.faults.length,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into the Pi":st.faults.length?"Check wiring: "+laneSock(st.faults.join(", ")):"Connected · wiring OK",home:"Timing box and buttons"});
   { const e=st.estop||{};
     c.push({ok:!!(st.connected&&e.req&&!e.on),label:"Emergency stop",hint:!st.connected?"Waiting for the timing box":!e.req?"Update the timing box program to v3.12 – the emergency stop is required to race"
       :e.on?"STOP – pressed or not connected. Twist to release, or check GP28 (pin 34) to GND":"Connected and released",btn:st.connected&&!e.req?"Updates":"",act:"sysGo('upd')",home:"Timing box and buttons"}); }
   if(st.has_test){ const today=lt&&lt.date===st.today, bad=today&&(lt.missing.length||(lt.clash||[]).length);
     const can=st.connected&&(st.state==="IDLE"||st.state==="DONE")&&!st.test;
-    c.push({ok:today&&!bad,label:"Button test",hint:st.test?"Running now – press every button, then end the test":!today?"Not done today – the only way to find a broken FINISH cable"
+    c.push({ok:today&&!bad,label:"Button test",hint:st.learn!=null?"Setting the lane order now":st.test?"Running now – press every button, then end the test":!today?"Not done today – the only way to find a broken FINISH cable"
       :bad?"Found "+lt.missing.map(x=>x+" – no press").concat((lt.clash||[]).map(x=>x+" – went off together")).join(" · ")+". Fix and test again":"Done at "+lt.at+" · all buttons working",
       btn:can?(today?"Test again":"Start"):"",act:"cmd('test on')",always:true,home:"Timing box and buttons"});
+    if(st.order_cmd&&st.connected) c.push({opt:true,ok:true,label:"Lane order",hint:st.learn!=null?"Setting now – press each pole's button, lane 1 first"
+      :orderOn()?"Set on the beach – "+orderWords():"As wired – socket 1 is lane 1. Set it to put the poles out in any order",btn:st.learn!=null?"":"Set",act:"orderStart()",always:true,home:"Race setup"});
     const la=lanesAsk();
     if(la&&!st.test) c.push({ok:false,label:"Lanes for today",hint:la.top<la.n?`Only lanes 1–${la.top} responded in the button test`:`Lanes up to ${la.top} were pressed in the button test`,btn:`Use ${la.top} lanes`,act:`setLanes(${la.top})`,home:"Race setup"}); }
   if(!isBasic()) c.push({ok:pg.mode!=null,label:"Heats for today",hint:pg.mode==="on"?"Program on":pg.mode==="off"?"No program – heats chosen by hand":"Choose the program, or No program",btn:"Program",act:"goTab('program')",always:true,home:"Event setup"});
@@ -548,6 +551,7 @@ function nextStep(){
   if(role==="master"&&st.access&&st.access.requests.length) return {text:`${st.access.requests[0].name} is waiting for access${st.access.requests.length>1?" (+"+(st.access.requests.length-1)+" more)":""}`,tab:"system",btn:"Approve",act:"sysView='today'"};
   if(s==="RACING") return st.can_start?{text:"Racing – press FINISH when every crew is in",tab:"race",btn:"Race",dup:true}:{text:"Race in progress",calm:true};
   if(s==="ARMED") return st.can_start?{text:"Armed – press GO to start",tab:"race",btn:"Race",dup:true}:{text:"Race about to start",calm:true};
+  if(st.test&&st.learn!=null) return (role==="master"||role==="starter")?{text:"Setting the lane order – press each pole's button, lane 1 first",tab:"system",btn:"Open",act:"testMin=false;fsKey=''"}:null;
   if(st.test) return (role==="master"||role==="starter")?{text:"Button test running – press every button, then end the test",tab:"system",btn:"Test",act:"sysView='today'"}:null;
   if(role==="master"&&st.mode==null) return null;
   if(isBasic()){ if(role==="master"&&!racedToday()&&!dayReady()){ const n=dayChecks().filter(x=>!x.opt&&!x.ok).length; return {text:`Ready to race – ${n} to fix`,tab:"system",btn:"Open",act:"sysView='today'"}; }
@@ -1938,16 +1942,17 @@ function drawTestFS(){
   let el=$("testfs"); if(!el){ el=document.createElement("div"); el.id="testfs"; document.body.appendChild(el); }
   const can=st&&st.test&&["master","admin","starter"].includes(st.role)&&!document.body.classList.contains("board");
   if(!st||!st.test){ testMin=false; fsCounts={}; }
-  const k=JSON.stringify([can,testMin,can&&[st.test_seen,st.test_count,st.test_clash,st.test_last,st.lanes,st.connected]]);
+  const k=JSON.stringify([can,testMin,can&&[st.test_seen,st.test_count,st.test_clash,st.test_last,st.lanes,st.connected,st.learn]]);
   if(k===fsKey) return; fsKey=k;
   if(!can){ el.className=""; el.innerHTML=""; return; }
-  if(testMin){ el.className="mini"; el.innerHTML=`<button class="btn pri" onclick="testMin=false;fsKey='';drawTestFS()">Button test running – full screen</button>`; return; }
+  if(testMin){ el.className="mini"; el.innerHTML=`<button class="btn pri" onclick="testMin=false;fsKey='';drawTestFS()">${st.learn!=null?"Setting lane order":"Button test running"} – full screen</button>`; return; }
   el.className="on"; el.innerHTML=testCard(true);
   const cnt=st.test_count||{};
   el.querySelectorAll(".tests div").forEach(d=>{ const n=d.dataset.t; if((cnt[n]||0)>(fsCounts[n]||0)) d.classList.add("flash"); });
   fsCounts=Object.assign({},cnt);
 }
 function testCard(fs){
+  if(st.test&&st.learn!=null) return orderCard(fs);
   const xtra=(st.test_seen||[]).filter(x=>/^Lane \d+$/.test(x)&&!st.lanes.includes(+x.slice(5))).sort((a,b)=>a.slice(5)-b.slice(5));
   const need=st.lanes.map(l=>"Lane "+l).concat(xtra,["SET","GO","FINISH"],(st.estop||{}).req?["E-STOP"]:[]);
   if(st.test){
@@ -2209,11 +2214,11 @@ function reqHtml(){ const a=st.access; if(!a||!a.requests.length) return "";
       <button class="btn red" onclick="offDo({decline:'${r.id}'},'Declined')">Decline</button></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="rem_${r.id}" ${r.usual?"checked":""} style="width:auto"> Remember ${esc(r.name)} for next time</label></div>`).join(""); }
 function readyCard(master,test){
-  const c=dayChecks().filter(x=>master||["Timing box","Emergency stop","Button test","Lanes for today"].includes(x.label)), need=c.filter(x=>!x.ok&&!x.opt), iss=master?kitIssues():[], hard=iss.filter(x=>!x.soft), req=master&&st.access?st.access.requests.length:0;
+  const c=dayChecks().filter(x=>master||["Timing box","Emergency stop","Button test","Lane order","Lanes for today"].includes(x.label)), need=c.filter(x=>!x.ok&&!x.opt), iss=master?kitIssues():[], hard=iss.filter(x=>!x.soft), req=master&&st.access?st.access.requests.length:0;
   const n=need.length+hard.length+req, allOk=!n&&!st.test;
   let h=`<div class="card rdy ${allOk?"":"todo"}"><div class="rdyh"><h2>Ready to race</h2><span class="rpill ${allOk?"ok":""}">${allOk?"All done":n+" to fix"}</span></div>`;
   if(req) h+=reqHtml();
-  const may=x=>master||(st.role==="starter"&&x.label==="Button test");
+  const may=x=>master||(st.role==="starter"&&(x.label==="Button test"||x.label==="Lane order"));
   for(const x of c){ const good=x.ok, btn=may(x)&&x.btn&&(!good||x.always)?`<button class="btn sm ${good||x.opt?"":"amber"}" onclick="${x.act}">${x.btn}</button>`:"";
     h+=good?`<div class="chk1 ok one"><span class="mk">✓</span><span class="tx">${esc(x.label)}<small>${esc(x.hint)}</small></span>${btn}</div>`
       :`<div class="chk1 ${x.opt?"opt":""}"><span class="mk">${x.opt?"–":"!"}</span><span class="tx">${esc(x.label)}<small>${esc(x.hint)}</small></span>${btn}</div>`; }
@@ -2446,6 +2451,9 @@ function renderSystem(){
           `<button class="btn" onclick="${racing?"toast('Finish the race first')":"askNewEvent()"}">New event</button>`);
         G.race+=row("Mode", `<b>${isBasic()?"Basic":"Full"}</b>`, `<button class="btn" ${racing?"disabled":""} onclick="setMode('${isBasic()?"full":"basic"}')">Switch to ${isBasic()?"Full":"Basic"}</button>`);
         G.race+=row("Lanes", st.lanes.length&&st.fw?st.lanes.length+" lanes":"–", `<button class="btn" onclick="${racing||st.test?"toast('Change lanes between races')":"lanesSheet()"}">Change</button>`);
+        if(st.order_cmd) G.race+=row("Lane order", orderOn()?`<b>Set on the beach</b><span class="mute"> – ${esc(orderWords())}</span>`:`<span class="mute">As wired – socket 1 is lane 1. Set it to put the poles out in any order</span>`,
+          `<button class="btn" ${racing||st.test?"disabled":""} onclick="orderStart()">Set</button>${orderOn()?`<button class="btn" ${racing||st.test?"disabled":""} onclick="orderReset()">As wired</button>`:""}`);
+        else if(st.connected) G.race+=row("Lane order", `<span class="mute">Needs timing box program v3.14 – update it under Updates</span>`, "");
         if(st.co_cmd||st.co) G.race+=row("Changeovers", st.co?`<b class="okb">On</b><span class="mute"> – light 1 s on, 2 s off, then on until the next driver presses</span>`:`<span class="mute">Off – one press per arrival. Turn on for teams and Taplin relays</span>`,
           `<button class="btn ${st.co?"amber":""}" ${racing?"disabled":""} onclick="setCo(${!st.co})">${st.co?"Turn off":"Turn on"}</button>`);
         else G.race+=row("Changeovers", `<span class="mute">Needs timing box program v3.13 – update it under Updates</span>`, "");
@@ -2504,6 +2512,29 @@ function estopFit(on){
   if(on) askYes("Is the emergency stop button wired to the timing box (GP28)? If it isn't, the box will go straight to STOP.",go,"Yes, it's wired");
   else askYes("Turn the emergency stop off? Pressing the button will do nothing.",go,"Turn off");
 }
+// ---------- lane order: press the buttons in beach order (lane 1 first) – one plug per pole, so the light follows ----------
+function orderOn(){ const o=st.order||[]; return o.slice(0,st.lanes.length).some((x,i)=>x!==i+1); }
+function orderWords(){ const o=(st.order||[]).slice(0,st.lanes.length); return o.length===1?"lane 1 is socket "+o[0]:`lanes 1–${o.length} are sockets ${o.join(", ")}`; }
+function laneSock(t){ if(!orderOn()) return t; return t.replace(/Lane (\d+)/g,(m,k)=>{ const x=(st.order||[])[k-1]; return x&&x!==+k?`${m} (socket ${x})`:m; }); }
+async function orderStart(){
+  if(st.state==="ARMED"||st.state==="RACING"){ toast("Set the lane order between races"); return; }
+  if(st.test){ toast("End the button test first"); return; }
+  const r=await cmd("order learn"); if(r!=="ok"){ toast(r); return; }
+  testMin=false; fsKey=""; await poll(); }
+async function orderDone(){ const n=(st.learn||[]).length, r=await cmd("order done"); if(r!=="ok"){ toast(r); return; }
+  toast(`Lane order saved – ${n} lane${n===1?"":"s"}. Each light now flashes its lane number`); }
+function orderReset(){ askYes("Put the lane order back to as wired? Socket 1 becomes lane 1 again.",async()=>{ const r=await cmd("order reset"); toast(r==="ok"?"Lane order back to as wired":r); },"As wired"); }
+function orderCard(fs){ const L=st.learn||[], n=L.length, may=st.role==="master"||st.role==="starter", max=st.lanes_max||10;
+  const list=L.map((x,i)=>`<div class="ordl"><b>Lane ${i+1}</b><span class="mute">socket ${x}</span><span class="ok">✓</span></div>`).join("");
+  return `<div class="card confirm ${fs?"tfs":""}" id="ordercard"><div class="tfh"><h2>Set lane order</h2>${fs?`<button class="btn" onclick="testMin=true;fsKey='';drawTestFS()">Minimise</button>`:""}</div>
+    ${!st.connected?`<div class="bad-warn">Timing box not connected</div>`:""}
+    <p class="mute">Put the poles out in any order. Then press each pole's button once, in beach order – lane 1 first, then lane 2, 3… Its light comes on when it's counted.</p>
+    <div class="ordnext">${n>=max?"Every socket counted":"Press lane "+(n+1)}</div>
+    <div class="ordlist">${list||`<p class="mute" style="margin:0">No buttons pressed yet</p>`}</div>
+    ${may?`<div class="row"><button class="btn pri" ${n?"":"disabled"} onclick="orderDone()">Done – ${n} lane${n===1?"":"s"}</button>
+      <button class="btn" ${n?"":"disabled"} onclick="cmd('order undo')">Undo last</button>
+      <button class="btn" onclick="cmd('order cancel').then(()=>toast('Lane order not changed'))">Cancel</button></div>`:`<p class="mute">The Starter or the timing desk finishes this.</p>`}
+    <p class="mute" style="font-size:14px;margin-bottom:0">Afterwards each light flashes its lane number – lane 1 once, lane 2 twice… – so you can check every pole. Run the button test after.</p></div>`; }
 async function setLanes(n){ const r=await post("/api/lanes",{n:n}); if(r==="ok"){ toast(n+" lane"+(n>1?"s":"")+" in use"); if(st) st.lanes_use=n; lastKey=""; render(); if($("sheet").classList.contains("on")&&$("lanesheet")) lanesSheet(); } }
 function lanesSheet(){ $("sheetin").innerHTML=`<h2 id="lanesheet">Lanes in use</h2><p class="mute" style="margin-top:0">The timing box is wired for ${st.lanes_max||10}. Lanes you don't use are ignored – no cable warnings, no lights, not in the results.</p>
     ${lanesButtons()}<div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`; $("sheet").classList.add("on"); }

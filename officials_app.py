@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.38.0"
+APP_VERSION = "1.39.0"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -89,7 +89,7 @@ S = {
     "batt_cmd": False, "batt_on": False,             # Pico v3.9: battery reading switched on from the app
     "box_temp": None, "box_temp_at": None, "box_max": None, "box_max_at": "",   # Pico v3.10: inside-box temperature
     "race_go_wall": None,                            # computer clock time of GO (for video)
-    "practice": False, "backup": None, "co": False, "co_cmd": False,
+    "practice": False, "backup": None, "co": False, "co_cmd": False, "order": None, "order_cmd": False, "learn": None,
     "estop": False, "estop_fitted": False, "estop_cmd": False, "estop_req": False,    # emergency stop (timing box v3.7)
     "estop_at": None, "estop_stopped": None,
 }
@@ -384,7 +384,8 @@ def access_view(role, tok):
 
 
 ADMIN_CMDS = re.compile(r"^(j|p|ok|place|dq|dnf|clear|legs|tie)\b")
-STARTER_CMDS = ("set", "go", "f", "test on", "test off", "j")
+STARTER_CMDS = ("set", "go", "f", "test on", "test off", "j",
+                "order learn", "order undo", "order done", "order cancel", "order reset")
 
 
 role_fix = {}            # "crew|person" (lower case) -> "Driver" | "Crew" | "Patient"
@@ -4491,6 +4492,9 @@ def handle_line(line):
             except (serial.SerialException, OSError):
                 pass
         S["co_cmd"] = bool(d.get("co_cmd"))
+        S["order_cmd"] = bool(d.get("order_cmd"))       # timing box v3.14+: lane order set from the beach
+        S["order"] = [int(x) for x in d.get("order") or []] or None
+        S["learn"] = None
         pico_minleg()
         pico_lanes()
         if S["co_cmd"] and bool(d.get("co")) != S["co"]:
@@ -4506,6 +4510,18 @@ def handle_line(line):
             note_held("Lanes not changed - the timing box was in a race or the button test. Try again between races.")
     elif ev == "minleg":
         S["min_leg_s"] = d.get("s", 15)
+    elif ev == "order_learn":
+        S["learn"] = [int(x) for x in d.get("order") or []]
+    elif ev == "order":
+        was = S["learn"]
+        S["order"] = [int(x) for x in d.get("order") or []] or None
+        S["learn"] = None if d.get("learning") is None else [int(x) for x in d["learning"]]
+        S["lanes"] = list(range(1, int(d.get("lanes") or len(S["lanes"])) + 1))
+        if d.get("refused"):
+            note_held("Lane order not changed - set it between races (and with the emergency stop off).")
+        elif was is not None and S["learn"] is None and LANES["use"] != len(S["lanes"]):
+            LANES["use"] = len(S["lanes"])          # the buttons pressed are the lanes racing
+            save_settings()
     elif ev == "state":
         new = d.get("state")
         if new == "RACING" and S["state"] != "RACING":
@@ -4539,7 +4555,9 @@ def handle_line(line):
             S["test_count"] = {}
             S["test_last"] = None
             S["test_clash"] = []
-        if S["test"] and not on:
+        if S["test"] and not on and S["learn"] is not None:
+            S["test_seen"] = []                     # that was setting the lane order, not a button test
+        elif S["test"] and not on:
             # the lanes pressed in the test say which lanes are racing today: the top one pressed is the count.
             # Lanes in use above it aren't "missing" - the desk is asked whether they're racing (lanes_ask).
             pressed = [int(x[5:]) for x in S["test_seen"] if x.startswith("Lane ") and x[5:].isdigit()]
@@ -4629,6 +4647,9 @@ def handle_line(line):
                 raced[h["heat_id"]] = "P%s" % d.get("race")     # the program moves on, as on the day
                 practice_raced.add(h["heat_id"])
             return
+        o = S["order"] or []
+        if o and o != sorted(o):
+            d["order"] = o[:len(d.get("rows") or o)]   # lane -> socket on the box, kept with the race
         S["results"] = d
         save_result(d)
         note_raced(d)
@@ -4763,7 +4784,7 @@ def serial_loop_once():
 
 
 ADJUST = re.compile(r"^(ok|place|dq|dnf|clear|legs|tie)\b")
-CMD_OK = re.compile(r"^(f|j|p|set|go|test on|test off|tie \d+|ok \d+|place \d+ \d+|dq \d+|dnf \d+|clear|clear \d+|legs \d+)$")
+CMD_OK = re.compile(r"^(f|j|p|set|go|test on|test off|order learn|order undo|order done|order cancel|order reset|tie \d+|ok \d+|place \d+ \d+|dq \d+|dnf \d+|clear|clear \d+|legs \d+)$")
 
 
 def pico_lanes():
@@ -4935,7 +4956,7 @@ def snapshot(role="master", local=True, tok=None):
         program_sync()
         d = {k: S[k] for k in ("connected", "port", "fw", "lanes", "lanes_max", "lanes_cmd", "state", "race", "faults", "live",
                                "results", "at_prompt", "min_leg_s", "event", "race_event", "app_start",
-                               "heat", "race_heat", "co", "co_cmd")}
+                               "heat", "race_heat", "co", "co_cmd", "order", "order_cmd", "learn")}
         d["draw"] = draw_info()
         for k in ("ties", "has_test", "test", "test_seen", "last_test", "faults_racing"):
             d[k] = S[k]

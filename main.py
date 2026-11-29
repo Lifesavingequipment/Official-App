@@ -57,10 +57,13 @@ HIST_RACES_PER_FILE = 50      # races per history file
 HIST_MAX_FILES = 10           # files kept (oldest deleted) = about 500 races
 HIST_MIN_FREE = 150_000       # also delete oldest files if free space drops below this
 
-# lane number : GPIO. Pin numbers are the Pico's physical pins - lane 1 GP2 (4), 2 GP3 (5), 3 GP7 (10),
+# socket number : GPIO (socket = the 4-pin plug on the box: button + light of one pole).
+# Lane order (order.txt) says which socket is lane 1, 2, 3... - 'order learn' sets it from the beach.
+# Pin numbers are the Pico's physical pins - lane 1 GP2 (4), 2 GP3 (5), 3 GP7 (10),
 # 4 GP8 (11), 5 GP9 (12), 6 GP14 (19), 7 GP15 (20), 8 GP0 (1), 9 GP1 (2), 10 GP16 (21)
 LANE_PINS = {1: 2, 2: 3, 3: 7, 4: 8, 5: 9, 6: 14, 7: 15, 8: 0, 9: 1, 10: 16}
 LANES_FILE = "lanes.txt"      # how many lanes are in use (set from the app)
+ORDER_FILE = "order.txt"      # lane order: socket for lane 1, 2, 3... e.g. "3 1 2 4 5 6 7 8 9 10"
 SET_PIN = 4
 GO_PIN = 5
 FINISH_PIN = 6
@@ -84,7 +87,7 @@ CODE_GO = 102
 
 led = Pin("LED", Pin.OUT, value=0)
 siren = Pin(SIREN_PIN, Pin.OUT, value=0)
-lights = {n: Pin(p, Pin.OUT, value=0) for n, p in LIGHT_PINS.items()}
+lights = {}         # lane -> light Pin (built by apply_order from the lane order)
 
 # ---- Interrupt event buffer (no memory allocation inside the interrupt) ----
 BUF = 64
@@ -112,8 +115,35 @@ def lanes_saved():
         return len(LANE_PINS)
 
 
-lane_all = {lane: Pin(gp, Pin.IN, PULL) for lane, gp in LANE_PINS.items()}
+def order_saved():
+    n = len(LANE_PINS)
+    try:
+        with open(ORDER_FILE) as fh:
+            o = [int(x) for x in fh.read().split()]
+        if sorted(o) == list(range(1, n + 1)):
+            return o
+    except (OSError, ValueError):
+        pass
+    return list(range(1, n + 1))
+
+
+lane_all = {}                 # lane -> button Pin, every socket (built by apply_order)
 lane_in = {}                  # only the lanes in use: watched, checked for faults, in the results
+ORDER = []                    # ORDER[k-1] = socket wired as lane k
+
+
+def apply_order(o):
+    # point lane k at socket o[k-1]: its button and its light (one plug per pole)
+    for p in lane_all.values():
+        p.irq(handler=None)
+    for l in lights.values():
+        l.value(0)
+    ORDER[:] = o
+    lane_all.clear()
+    lights.clear()
+    for k, sock in enumerate(o, 1):
+        lane_all[k] = Pin(LANE_PINS[sock], Pin.IN, PULL)
+        lights[k] = Pin(LIGHT_PINS[sock], Pin.OUT, value=0)
 
 
 def use_lanes(n):
@@ -127,6 +157,7 @@ def use_lanes(n):
             lights[lane].value(0)
 
 
+apply_order(order_saved())
 use_lanes(lanes_saved())
 
 set_in = Pin(SET_PIN, Pin.IN, PULL)
@@ -262,6 +293,7 @@ def show_help():
     print("  clear 2    undo changes for lane 2 (clear = undo all)    p = print results")
     print("  tie 3      dead heat: lane 3 gets the same place as the crew ahead")
     print("test on / test off = button test (each button reports itself, nothing starts)")
+    print("order learn = press the lane buttons in beach order (lane 1 first), then  order done")
     print("clock Y M D h m s = set the clock (the officials' app does this itself)")
     print("log = list saved history files (download them from Thonny's Files view)")
     print("Jumper test: lanes/SET/GO jumpered to GND = idle, pull out = hit.")
@@ -334,7 +366,7 @@ def results_data():
 
 
 def emit_all():
-    emit({"ev": "hello", "fw": "3.13", "co_cmd": True, "co": co_on, "estop_req": True, "pin_reset": True, "lanes": sorted(lane_in), "lanes_max": len(LANE_PINS), "lanes_cmd": True, "race": race_no,
+    emit({"ev": "hello", "fw": "3.14", "co_cmd": True, "order": ORDER, "order_cmd": True, "co": co_on, "estop_req": True, "pin_reset": True, "lanes": sorted(lane_in), "lanes_max": len(LANE_PINS), "lanes_cmd": True, "race": race_no,
           "min_leg_s": MIN_LEG_US // 1_000_000, "minleg_cmd": True, "app_start": True, "ties": True, "test": True,
           "clock": True, "beat": True, "batt": batt_on, "batt_cmd": True, "box_temp": True, "estop_cmd": True, "estop_fitted": estop_fitted})
     emit({"ev": "estop", "on": estop_on, "fitted": estop_fitted})
@@ -665,6 +697,10 @@ def print_results():
 
 def set_test(on):
     global test_mode, test_until
+    if not on and learning is not None:
+        order_stop(None)                   # test switched off (or timed out) while setting the order: keep the old one
+        order_emit()
+        return
     if on and state not in ("IDLE", "DONE"):
         print("Button test only between races.")
         return
@@ -702,8 +738,143 @@ def test_input(name, lane=None, t=None):
     test_last[name] = now
     print("TEST: %s OK" % name)
     emit({"ev": "input", "name": name})
+    if learning is not None and lane:
+        order_press(lane)
+        return
     if lane in lights:                     # test: lights stay on; a press blinks it off
         light_plan(lane, [(0, 0), (HIT_BLINK_MS, 1)])
+
+
+# ---- Lane order: press the buttons in beach order (lane 1 first) and that becomes the lane order ----
+learning = None               # sockets pressed so far while setting the lane order, or None
+order_prev = None             # the order before 'order learn' (put back by cancel)
+ORDER_FLASH_MS = 350          # flash-back: lane N's light flashes N times, twice
+
+
+def order_emit(refused=False):
+    d = {"ev": "order", "order": ORDER, "lanes": len(lane_in), "learning": learning}
+    if refused:
+        d["refused"] = True
+    emit(d)
+
+
+def order_save():
+    try:
+        with open(ORDER_FILE, "w") as fh:
+            fh.write(" ".join(str(x) for x in ORDER))
+    except OSError:
+        pass
+    try:
+        with open(LANES_FILE, "w") as fh:
+            fh.write(str(len(lane_in)))
+    except OSError:
+        pass
+
+
+def order_flash():
+    for lane in lane_in:
+        steps, t = [], 0
+        for _ in range(2):
+            for _ in range(lane):
+                steps += [(t, 1), (t + ORDER_FLASH_MS, 0)]
+                t += 2 * ORDER_FLASH_MS
+            t += 1500
+        light_plan(lane, steps)
+
+
+def order_press(sock):
+    if sock in learning:
+        return                             # pressed again: already counted
+    learning.append(sock)
+    light_seq.pop(sock, None)
+    lights[sock].value(1)                  # its light stays on: counted
+    print("Lane %d = socket %d" % (len(learning), sock))
+    emit({"ev": "order_learn", "order": learning})
+
+
+def order_stop(new):
+    # leave 'order learn': new = sockets in beach order (None = put the old order back)
+    global learning, hits, last_fault_report
+    n = len(lane_in)
+    if new:
+        n = len(new)
+        new = new + [x for x in range(1, len(LANE_PINS) + 1) if x not in new]
+    else:
+        new = order_prev
+    learning = None
+    set_test(False)
+    light_seq.clear()
+    light_last.clear()
+    apply_order(new)
+    use_lanes(n)
+    if state == "IDLE":
+        hits = {lane: [] for lane in lane_in}
+    last_fault_report = None
+
+
+def order_cmd(w):
+    global learning, order_prev
+    sub = w[1] if len(w) > 1 else ""
+    if sub == "learn":
+        if state not in ("IDLE", "DONE") or estop_on:
+            print("Set the lane order between races.")
+            order_emit(True)
+            return
+        if learning is None:
+            order_prev = ORDER[:]
+            n = len(lane_in)
+            if test_mode:
+                set_test(False)
+            apply_order(list(range(1, len(LANE_PINS) + 1)))
+            use_lanes(n)
+            set_test(True)
+            set_lights(0)
+            learning = []
+        print("LANE ORDER: press the lane 1 button first, then lane 2, 3... in beach order. Then  order done")
+        order_emit()
+        return
+    if sub == "undo":
+        if learning:
+            sock = learning.pop()
+            lights[sock].value(0)
+            print("Undo - socket %d taken off" % sock)
+            emit({"ev": "order_learn", "order": learning})
+        return
+    if sub == "done":
+        if learning is None:
+            print("Type  order learn  first.")
+            return
+        if not learning:
+            print("No buttons pressed - lane order not changed.")
+            order_stop(None)
+        else:
+            order_stop(learning[:])
+            order_save()
+            order_flash()
+            print("Lane order saved: " + ", ".join("lane %d = socket %d" % (k, x) for k, x in enumerate(ORDER[:len(lane_in)], 1)))
+        order_emit()
+        return
+    if sub == "cancel":
+        if learning is not None:
+            order_stop(None)
+            print("Lane order not changed.")
+        order_emit()
+        return
+    if sub == "reset":
+        if state not in ("IDLE", "DONE") or test_mode:
+            print("Reset the lane order between races (not during the button test).")
+            order_emit(True)
+            return
+        n = len(lane_in)
+        light_seq.clear()
+        apply_order(list(range(1, len(LANE_PINS) + 1)))
+        use_lanes(n)
+        order_save()
+        print("Lane order back to as wired (socket 1 = lane 1).")
+        order_emit()
+        return
+    print("Lane order: " + " ".join(str(x) for x in ORDER[:len(lane_in)]) + "   (order learn / undo / done / cancel / reset)")
+    order_emit()
 
 
 def set_clock(w):
@@ -825,6 +996,9 @@ def command(line):
     if estop_on and c in ("set", "go", "f", "r", "test"):
         print("EMERGENCY STOP is on - twist the button to release it first.")
         emit({"ev": "estop", "on": True, "fitted": estop_fitted})
+        return
+    if c == "order":                        # lane order: order learn / undo / done / cancel / reset
+        order_cmd(w)
         return
     if c == "lanes":                        # how many lanes are in use (the rest are ignored)
         try:

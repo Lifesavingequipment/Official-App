@@ -1,19 +1,18 @@
 {
- "app": "1.38.0",
- "pico": "3.13",
- "sha256": "588744ddf922268d32ee9a489387ba2890e3c02319320e618192111a43de6d01",
+ "app": "1.39.0",
+ "pico": "3.14",
+ "sha256": "87edef95b21e211a18b6261c7e75941d70d4a7630036dce327572fb060d32419",
  "files": {
-  "officials_app.py": "588744ddf922268d32ee9a489387ba2890e3c02319320e618192111a43de6d01",
-  "web/app.css": "16748e9d0937ac0f53a7ce118289879429b56539bcaab163a2bfc1f6f0692dcd",
-  "web/app.js": "74f34d3b381402f1ea69876b50de5a107f7b6a1311eace9a5ffa8b37b79496a5",
+  "officials_app.py": "87edef95b21e211a18b6261c7e75941d70d4a7630036dce327572fb060d32419",
+  "web/app.css": "e83598176e61f7b1502de46f84943ae62b233580149291ecbf8027a3bc632260",
+  "web/app.js": "0d1f0ffe110e80af6de561705afe16f017aa5b0b6886a8f22e44559c5d000c02",
   "web/awake.mp4": "7f975ee9a493af1fd9d1227216fc998b412f596e0a42cc78426b7d6ee8950357",
   "web/index.html": "4c2ed7e1b6dba2da691b55b12a374d956b80ba72c0bfa2ff075ae7e8dc77ef49",
   "web/inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
   "web/qrcode.js": "a424fda1d41b54645169be5de56c896de720f088ca546a3d470dc4d66d7e069e"
  },
- "pico_sha256": "f2a8d57e6b1e20a408b4ab8e3d201f2180be0891304bf9b35b94dc072102446e",
+ "pico_sha256": "0be6d5820b96f8aef90895f4395f71b10896bab92a7f2f28ec7900ef3cab8cff",
  "notes": [
-  "The app now comes as several files: the server (officials_app.py) and the screens (web/). Nothing changes on screen \u2013 it just makes future changes quicker and safer",
-  "Kits updating from v1.36 or older fetch the screen files by themselves; with no internet the page says so and offers Go back"
+  "Lane order: put the poles out in any order, then System \u203a Race setup \u203a Lane order \u203a Set and press each pole's button in beach order (lane 1 first). Each light then flashes its lane number. Needs timing box v3.14"
  ]
 }
