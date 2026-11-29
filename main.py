@@ -1,4 +1,4 @@
-# IRB Finish Timing - timing box program v3.13 (Raspberry Pi Pico H, MicroPython)
+# IRB Finish Timing - timing box program v3.15 (Raspberry Pi Pico H, MicroPython)
 #
 # Times IRB races and talks to the timing app on the Pi over USB (lines starting with @ are JSON for the app).
 # The version history is in the git log.
@@ -9,12 +9,12 @@
 # of it are INCOMPLETE. The emergency stop (GP28, NC to GND) must be closed to race.
 #
 # Pins:
-#   Lanes 1-10 buttons: GP2 GP3 GP7 GP8 GP9 GP14 GP15 GP0 GP1 GP16 (NC via the opto board)
-#   Lanes 1-10 lights:  GP11 GP12 GP13 GP17 GP18 GP19 GP20 GP21 GP22 GP27
+#   Sockets 1-10 buttons (lane order in order.txt): GP2 GP3 GP7 GP8 GP9 GP14 GP15 GP0 GP1 GP16 (NC via the opto board)
+#   Sockets 1-10 lights:  GP11 GP12 GP13 GP17 GP18 GP19 GP20 GP21 GP22 GP27
 #   SET GP4, GO GP5, FINISH GP6 (NO to GND), siren GP10, emergency stop GP28, battery divider GP26 (ADC0)
 #
 # Typed commands over USB, for testing (h = help): set, go, f (finish), s (status), test on/off, lanes N,
-#   and after FINISH: ok, place, dq, dnf, clear, p, tie.
+#   order learn/undo/done/cancel/reset, and after FINISH: ok, place, dq, dnf, clear, p, tie.
 
 from machine import Pin, ADC, RTC
 import time, sys, uselect, array, micropython, os, json
@@ -366,7 +366,7 @@ def results_data():
 
 
 def emit_all():
-    emit({"ev": "hello", "fw": "3.14", "co_cmd": True, "order": ORDER, "order_cmd": True, "co": co_on, "estop_req": True, "pin_reset": True, "lanes": sorted(lane_in), "lanes_max": len(LANE_PINS), "lanes_cmd": True, "race": race_no,
+    emit({"ev": "hello", "fw": "3.15", "co_cmd": True, "order": ORDER, "order_cmd": True, "learning": learning, "co": co_on, "estop_req": True, "pin_reset": True, "lanes": sorted(lane_in), "lanes_max": len(LANE_PINS), "lanes_cmd": True, "race": race_no,
           "min_leg_s": MIN_LEG_US // 1_000_000, "minleg_cmd": True, "app_start": True, "ties": True, "test": True,
           "clock": True, "beat": True, "batt": batt_on, "batt_cmd": True, "box_temp": True, "estop_cmd": True, "estop_fitted": estop_fitted})
     emit({"ev": "estop", "on": estop_on, "fitted": estop_fitted})
@@ -1341,7 +1341,7 @@ def estop_run(now):
 poller = uselect.poll()
 poller.register(sys.stdin, uselect.POLLIN)
 
-print("IRB finish timing - bench test v3.9 (legs, adjustments, history, app link, test, ties, clock)")
+print("IRB finish timing - timing box program v3.15")
 print("History: last saved race %d. Type log to see files." % race_no)
 emit_all()
 print("Board:", "NPN (hit = pin goes HIGH)" if BOARD_NPN else "PNP (hit = pin goes LOW)")
@@ -1375,6 +1375,7 @@ while True:
         elif not raw_e and estop_on:
             estop_release()
     if estop_on:
+        clock_now()                     # keep the race clock counting (ticks_us wraps every 17.9 min)
         estop_run(now)
         tail = head                     # presses while stopped don't count
         pending = []

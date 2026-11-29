@@ -150,7 +150,7 @@ function wizStepsAll(){
        <div class="wform"><input type="text" id="wssid" value="${esc(((st.access||{}).net||{}).ssid||"")}" placeholder="Wi-Fi name"><input type="text" id="wpass" value="${esc(((st.access||{}).net||{}).pass||"")}" placeholder="Wi-Fi password"></div>
        <div class="row"><button class="btn pri" onclick="offDo({net:{ssid:$('wssid').value,pass:$('wpass').value,addr:a_addr()}},'Saved')">Save Wi-Fi</button></div>`},
     {k:"test",title:"Button test",ok:!!(lt&&lt.date===st.today&&!lt.missing.length&&!(lt.clash||[]).length&&!lanesAsk()),
-     status:st.test?"Running now":lt&&lt.date===st.today?((lt.missing.length||(lt.clash||[]).length)?testProblems()+" – fix and test again":"All buttons worked"):"Not done today",
+     status:st.learn!=null?"Setting the lane order":st.test?"Running now":lt&&lt.date===st.today?((lt.missing.length||(lt.clash||[]).length)?testProblems()+" – fix and test again":"All buttons worked"):"Not done today",
      body:()=>st.test?`<p>Press every button – each lane, SET, GO, hold FINISH for 1 second, then press the emergency stop and twist it to release. Then end the test.</p><div class="row"><button class="btn pri" onclick="sysView='today';goTab('system')">Show the test</button></div>`
        :`${lanesAskHtml()}<p>Someone at the water presses every button while you watch the screen. It's the only way to find a broken FINISH cable. The lanes pressed become today's lanes.</p>
        <div class="row"><button class="btn pri" ${st.connected&&(st.state==="IDLE"||st.state==="DONE")?"":"disabled"} onclick="cmd('test on').then(()=>{sysView='today';goTab('system')})">Start button test</button></div>`},
@@ -300,7 +300,7 @@ function raceWarnings(){
   if(st.faults.length&&st.state==="RACING"&&st.faults_racing)
     h+=`<div class="bad-warn">Cable fault during race: ${esc(laneSock(st.faults.join(", ")))}. That lane may have a false press – check its presses after the race.</div>`;
   else if(st.faults.length&&st.state!=="RACING")
-    h+=`<div class="warn">Check wiring: ${esc(st.faults.join(", "))} (open circuit or button held)${st.role==="master"&&st.lanes_cmd&&st.faults.some(f=>/^Lane/.test(f))?` · not using ${st.faults.filter(f=>/^Lane/.test(f)).length>1?"those lanes":"that lane"} today? <a href="#" onclick="lanesSheet();return false">Set the lanes in use</a>`:""}</div>`;
+    h+=`<div class="warn">Check wiring: ${esc(laneSock(st.faults.join(", ")))} (open circuit or button held)${st.role==="master"&&st.lanes_cmd&&st.faults.some(f=>/^Lane/.test(f))?` · not using ${st.faults.filter(f=>/^Lane/.test(f)).length>1?"those lanes":"that lane"} today? <a href="#" onclick="lanesSheet();return false">Set the lanes in use</a>`:""}</div>`;
   if(st.state==="DONE"&&st.results&&!st.results.practice&&(st.official||st.role==="starter")&&!isBasic()){
     const onBox=rCanAct()&&!st.confirmed; h+=oddHtml(st.results,st.res_flags,onBox,rCanAct()); }
   const ht=shownHeat();
@@ -350,7 +350,9 @@ const HELP={
   history:["Top card: races still to be typed into LiveHeats, one at a time. Press Entered when done.","Below: every race saved today. Tap one to see its full result."],
   marshal:["Pick a heat along the top.","Tap a crew when its patients arrive. Tap again to undo. Scratch is the button on the right.",
     "Press Patients sent when that heat's patients go out on the water."],
-  system:["Today: the start-of-day checks (including the button test), officials, kit health and the join card.","Setup: things you set once per carnival – Wi-Fi, lanes, updates, backup, practice mode. Once racing starts it tucks away.","The Results and Marshalling screens and the role guides are below."]};
+  system:["Ready to race: the start-of-day checks in a fixed order (button test, lane order, practice, power…). Anything orange has its fix button.",
+    "Below are folders, one topic each: Event setup, Race setup, Timing box and buttons, Wi-Fi, Power, Updates and the rest.",
+    "Search at the top finds any setting or fix."]};
 // ---------- Troubleshooting: every known problem and its fix (page #fix, the ? sheet, and printed with the guides) ----------
 // each item: [title, what you see (or ""), [steps], quick?]  quick = also listed in the ? sheet
 const TROUBLE=[
@@ -397,9 +399,8 @@ const TROUBLE=[
   ["Timing box not connected","\"Timing box not connected\" at the top of the Race tab.",[
     "Check the USB cable at both ends.",
     "Unplug the USB cable, wait 5 seconds, plug it back in. The app finds the box by itself.",
-    "Try another USB port. Still not? Close the app window and start the app again."],true],
+    "Try another USB port on the Pi. Still not? System › Kit owner › Power › Restart."],true],
   ["Two buttons \"went off together\"","A red fault in the button test, e.g. Lane 1 and Lane 2 under 1 ms apart.",[
-    "Check System › Kit owner › Updates says timing box program v2.9 or later – it ignores electrical spikes between wires.",
     "Each button needs its own ground wire straight to the ground block. A ground that runs through another button makes both go off together.",
     "Check the two signal wires aren't touching – at the Pico, Lane 1 (pin 4) and Lane 2 (pin 5) sit side by side: look for a solder bridge or a stray strand.",
     "Fix it, then end the test and start a new one."]],
@@ -409,6 +410,10 @@ const TROUBLE=[
     "Lane, SET and GO buttons are wired COM and NC (normally closed) – nothing on the NO terminal.",
     "During a race, a press within 15 seconds of the same crew's last press is ignored on purpose.",
     "Timing box messages say \"Ignored electrical spikes\"? Those weren't presses – there's noise on that cable. Twisted-pair cable helps."],true],
+  ["A press shows on the wrong lane","Lane 3's crew pressed, but the screen shows lane 5.",[
+    "The poles are out in a different order to the sockets on the box. System › Race setup › Lane order › Set, then press each pole's button in beach order – lane 1 first.",
+    "Each light then flashes its lane number (lane 1 once, lane 2 twice…) – check every pole.",
+    "Back to the box's own order: Lane order › As wired."],true],
   ["Wiring fault on a lane, SET or GO","\"Check wiring: Lane 2\" or a lane open during a race.",[
     "At rest every lane, SET and GO button is closed. A fault means the cable is unplugged or broken, or the button is wired to NO instead of NC.",
     "Plug it in or fix the wire – the warning clears by itself.",
@@ -434,22 +439,20 @@ const TROUBLE=[
     "Results tab › open the race › tap the crew: accept a press, move a place, DQ or DNF.",
     "Edit also shows each finish on the Pi's clock, to match against video.",
     "Undo ALL changes (whole race) puts it back exactly as the timing box recorded it."]]]],
- ["Laptop and app",[
+ ["The Pi and the app",[
   ["The app isn't running","The page won't load on any phone or the Pi's screen.",[
     "Switch the Pi off at the wall, wait 10 seconds and switch it back on. The app starts by itself in about a minute.",
     "Results and settings are saved on the Pi – it carries on where it left off."]],
-  ["\"Open File – Security Warning\" when starting","",[
-    "Untick \"Always ask before opening this file\", then Run. It won't ask again."]],
   ["The app seems frozen, or an update says \"Already updating\"","",[
-    "Click the black app window and press Enter (older versions paused when that window was clicked).",
-    "Still stuck? Close the black window and start the app again. Nothing is lost."]],
+    "Wait a minute – the app restarts itself if it stops answering.",
+    "Still stuck? System › Kit owner › Power › Restart, or switch the Pi off at the wall, wait 10 seconds and switch it on. Nothing is lost."]],
   ["Updates won't install","\"Couldn't check for updates\" or \"Locked by the owner\".",[
-    "The computer needs internet just while updating.",
+    "The Pi needs internet just while updating – System › Kit owner › Wi-Fi.",
     "Locked by the owner: only the kit owner installs updates.",
     "\"The updates key was refused\": the owner adds a new key under System › Kit owner › Updates.",
     "After an update, Go back (System › Kit owner › Updates) puts the previous version back."]],
   ["LiveHeats won't load","",[
-    "This computer needs internet just while loading.",
+    "The Pi needs internet just while loading – System › Kit owner › Wi-Fi.",
     "Copy the event link from the browser's address bar on liveheats.com.",
     "The last draw loaded stays usable without internet."],true],
   ["Backup failed","",[
@@ -525,7 +528,7 @@ function dayChecks(){
     const la=lanesAsk();
     if(la&&!st.test) c.push({ok:false,label:"Lanes for today",hint:la.top<la.n?`Only lanes 1–${la.top} responded in the button test`:`Lanes up to ${la.top} were pressed in the button test`,btn:`Use ${la.top} lanes`,act:`setLanes(${la.top})`,home:"Race setup"}); }
   if(!isBasic()) c.push({ok:pg.mode!=null,label:"Heats for today",hint:pg.mode==="on"?"Program on":pg.mode==="off"?"No program – heats chosen by hand":"Choose the program, or No program",btn:"Program",act:"goTab('program')",always:true,home:"Event setup"});
-  c.push({ok:!st.practice,label:"Practice",hint:st.practice?"On – races aren't saved":"Off – results saved",btn:st.practice?"Turn off":"Turn on",act:`post('/api/practice',{on:${!st.practice}})`,always:true,home:"Race setup"});
+  c.push({ok:!st.practice,label:"Practice",hint:st.practice?"On – races aren't saved":"Off – results saved",btn:st.state==="ARMED"||st.state==="RACING"?"":st.practice?"Turn off":"Turn on",act:`post('/api/practice',{on:${!st.practice}})`,always:true,home:"Race setup"});
   c.push({opt:true,ok:!!(st.join&&st.join.ssid),label:"Join card",hint:st.join&&st.join.ssid?"Ready · Wi-Fi "+st.join.ssid:"Add the Wi-Fi name and password",btn:st.join&&st.join.ssid?"QR":"Add",act:st.join&&st.join.ssid?"joinSheet()":"sysGo('net')",always:true,home:"Screens and QR codes"});
   { const pp=powerProblems(); c.push({ok:!pp.length,label:"Power",hint:pp.length?pp.join(" · "):powerOkLine(),btn:"Open",act:"sysGo('power')",home:"Power"}); }
   c.push({opt:true,ok:!!(st.backup&&st.backup.ok),label:"Backup stick",hint:st.backup?(st.backup.ok?"Copied to "+st.backup.where:st.backup.msg):"Not checked yet",btn:st.backup&&st.backup.ok?"":"Check",act:"post('/api/backup',{}).then(()=>{lastKey='';render()})",home:"Results and backup"});
@@ -555,7 +558,7 @@ function nextStep(){
   if(st.test) return (role==="master"||role==="starter")?{text:"Button test running – press every button, then end the test",tab:"system",btn:"Test",act:"sysView='today'"}:null;
   if(role==="master"&&st.mode==null) return null;
   if(isBasic()){ if(role==="master"&&!racedToday()&&!dayReady()){ const n=dayChecks().filter(x=>!x.opt&&!x.ok).length; return {text:`Ready to race – ${n} to fix`,tab:"system",btn:"Open",act:"sysView='today'"}; }
-    if(st.faults.length) return {text:"Fix wiring before SET: "+st.faults.join(", "),tab:"system",btn:"System"};
+    if(st.faults.length) return {text:"Fix wiring before SET: "+laneSock(st.faults.join(", ")),tab:"system",btn:"System"};
     return null; }
   if(st.official&&s==="DONE"&&st.results&&!st.confirmed&&!st.results.practice) return tab==="history"&&rView===st.results.race
     ?{text:`Race ${st.results.race} finished – check it, then Confirm results`}
@@ -571,7 +574,7 @@ function nextStep(){
     return {text:"All up to date – waiting for the next race",calm:true};
   }
   if(role==="starter"&&st.has_test&&(!st.last_test||st.last_test.date!==st.today)) return {text:"Do the button test before the first race",tab:"system",btn:"Test"};
-  if(st.faults.length) return {text:"Fix wiring before SET: "+st.faults.join(", "),tab:"system",btn:"System"};
+  if(st.faults.length) return {text:"Fix wiring before SET: "+laneSock(st.faults.join(", ")),tab:"system",btn:"System"};
   if(pg.mode==="on"&&!st.heat) return {text:"The program is finished"+(st.official?" – add more heats":" – tell the Admin"),tab:st.official?"program":"race",btn:st.official?"Program":"Race"};
   // small carnival with no Marshal approved: the Master does the marshalling too
   if(role==="master"&&pg.mode==="on"&&st.heat&&!(st.sent||{})[st.heat.heat_id]&&!((st.access||{}).officials||[]).some(o=>o.role==="marshal"))
@@ -720,7 +723,7 @@ async function swapPick(l){
 }
 async function pickHeat(div,heat){ await post("/api/heat",{div:div,heat:heat}); closeSheet(); }
 function openLoad(){
-  let h=`<h2>Load LiveHeats draw</h2><p class="mute">Paste the event link. This computer needs internet for this step only –
+  let h=`<h2>Load LiveHeats draw</h2><p class="mute">Paste the event link. The Pi needs internet for this step only –
     the draw is kept for use at the beach.</p><input type="text" id="lhurl" placeholder="https://www.liveheats.com/events/505147"
     value="${st.draw?"https://www.liveheats.com/events/"+esc(st.draw.id):""}">
     <div class="row"><button class="btn pri" id="lhgo">Load draw</button><button class="btn" onclick="closeSheet()">Close</button></div>
@@ -1055,7 +1058,7 @@ async function openAdd(){
   for(const r of rounds){
     const hs=dv.heats.filter(x=>x.round===r);
     h+=`<div class="row" style="align-items:center;justify-content:space-between;margin-top:12px"><b>${esc(r)}</b>
-      <button class="btn sm" onclick="addRound('${esc(r)}')">Add whole round${altDiv?" (alternating)":""}</button></div><div class="heatbtns">`;
+      <button class="btn sm" data-r="${esc(r)}" onclick="addRound(this.dataset.r)">Add whole round${altDiv?" (alternating)":""}</button></div><div class="heatbtns">`;
     for(const x of hs){ const inn=inProg.has(x.id), pk=picked.includes(x.id);
       h+=`<button class="btn ${pk?"picked":""}" ${inn?"disabled":""} onclick="pickToggle('${x.id}')">Heat ${x.no}<small style="display:block;font-weight:500;font-size:12px">${inn?"in program":x.crews.length?x.crews.length+" crews":"not drawn yet"}</small></button>`; }
     h+=`</div>`;
@@ -1178,12 +1181,14 @@ async function openTemplates(){
   const list=prog.templates||[];
   sheet(`<h2>Templates</h2><p class="mute">Save today's program to reuse – heats, breaks and times. Loading keeps heats already raced at the top.</p>
     ${list.length?list.map(n=>`<div class="row" style="align-items:center;justify-content:space-between"><b>${esc(n)}</b><span style="display:flex;gap:8px">
-      <button class="btn sm pri" onclick="askYes('Replace the program with ${esc(n).replace(/'/g,"")}?',()=>progTpl({load:true,name:'${esc(n).replace(/'/g,"")}'},'Template loaded'),'Yes, load it',false)">Load</button>
-      <button class="btn sm" onclick="askYes('Delete this template?',()=>progTpl({delete:true,name:'${esc(n).replace(/'/g,"")}'},'Template deleted'),'Yes, delete')">Delete</button></span></div>`).join(""):`<p class="mute">No templates saved yet.</p>`}
+      <button class="btn sm pri" data-n="${esc(n)}" onclick="tplLoad(this.dataset.n)">Load</button>
+      <button class="btn sm" data-n="${esc(n)}" onclick="tplDel(this.dataset.n)">Delete</button></span></div>`).join(""):`<p class="mute">No templates saved yet.</p>`}
     ${(prog.items||[]).length?`<div class="row"><input type="text" id="tplname" placeholder="Name, e.g. Club carnival" style="flex:1 1 200px">
       <button class="btn" onclick="progTpl({save:true,name:$('tplname').value},'Template saved')">Save this program</button></div>`:""}
     <div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`);
 }
+function tplLoad(n){ askYes(`Replace the program with ${n}?`,()=>progTpl({load:true,name:n},"Template loaded"),"Yes, load it",false); }
+function tplDel(n){ askYes("Delete this template?",()=>progTpl({delete:true,name:n},"Template deleted"),"Yes, delete"); }
 async function progTpl(data,okText){
   try{ const j=await (await fetch("/api/template",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({who:myName()},data))})).json();
     if(j.result!=="ok"){ toast(j.result); return; } toast(okText); closeSheet(); await loadProg(); drawData=null; lastKey=""; render(); }catch(e){ toast("No link to the timing Pi"); }
@@ -1452,7 +1457,7 @@ function renderTeamProgram(){
   for(const x of p.items){
     if(x.brk){ h+=`<div class="prow brk" style="cursor:default"><span class="tm2">${x.est&&x.est.plan||""}</span><div><div class="pl">${esc(x.label)}</div><div class="ps">${x.until?"racing resumes "+esc(x.until):x.mins?x.mins+" min":""}</div></div></div>`; continue; }
     const tm=x.est?(x.est.exp||x.est.plan):(x.time?hhmm(x.time):"");
-    h+=`<div class="prow ${x.now?"now":""}" style="cursor:default"><span class="tm2">${tm||""}</span><div><div class="pl">${esc(x.label)}</div>
+    h+=`<div class="prow ${x.now?"now":""}" style="cursor:default"><span class="tm2">${tm||""}</span><div><div class="pl">${x.missing?"Heat no longer in LiveHeats":esc(hl(x))}</div>
       <div class="ps">${x.crews?x.crews+" crews":"not drawn yet"}</div></div>${x.raced!=null?`<span class="chip done">raced</span>`:x.now?`<span class="chip now">ON NOW</span>`:""}</div>`; }
   return h+`</div>`;
 }
@@ -1476,9 +1481,9 @@ function renderTeam(){
   let h=`<div class="tmv">${brandBar()}${tmTabs()}${!(c&&tmClubs.length)&&tmClubs.length?`<div class="rhead"><h2>Team Manager</h2><span class="mute">Pick your club to see its heats, lanes and results</span></div>`:`<div class="card" style="margin:0">${c&&tmClubs.length?`<div class="row" style="margin:0;align-items:center;justify-content:space-between"><h2 style="margin:0">${esc(c)}</h2>
     <button class="btn sm" onclick="try{localStorage.removeItem('irb_club')}catch(e){};tmData=null;lastKey='';render()">Change club</button></div>`
     :`<h2>Team Manager</h2>${tmClubs.length?"":typeIt}`}</div>`}`;
-  const pick=x=>`try{localStorage.setItem('irb_club','${esc(x).replace(/'/g,"")}')}catch(e){};tmAt=0;tmData=null;loadTeam().then(()=>{lastKey='';render()})`;
+  const pick=()=>`try{localStorage.setItem('irb_club',this.dataset.c)}catch(e){};tmAt=0;tmData=null;loadTeam().then(()=>{lastKey='';render()})`;
   if(!c||!tmData){ if(tmClubs.length&&!c) h+=`<div class="card" style="margin:0"><h2>Tap your club</h2><div class="row" style="margin-top:0">${tmClubs.map(x=>
-      `<button class="btn" onclick="${pick(x)}">${esc(x)}</button>`).join("")}</div></div>`; }
+      `<button class="btn" data-c="${esc(x)}" onclick="${pick()}">${esc(x)}</button>`).join("")}</div></div>`; }
   if(!c){ $("race").innerHTML=h+`<p class="mute">Choose your club to see your crews' heats, lanes and results.</p></div>`+homeBtn(); return; }
   if(!tmData){ $("race").innerHTML=h+`<p class="mute">Loading…</p></div>`+homeBtn(); return; }
   const edit=canRoles(c), offl=st&&(st.role==="master"||st.role==="admin");
@@ -1915,7 +1920,7 @@ function openClaim(){
 }
 function openUnlock(){
   $("sheetin").innerHTML=`<h2>Timing desk PIN</h2><p class="mute">For the person running the timing desk. Everyone else: use Officials and ask the timing desk.</p>
-    <input type="text" id="pinin" inputmode="numeric" autocomplete="off" placeholder="PIN">
+    <input type="password" id="pinin" inputmode="numeric" autocomplete="off" placeholder="PIN">
     <div class="row"><button class="btn pri" id="pingo">Log in</button><button class="btn" onclick="closeSheet()">Close</button></div><p class="mute" id="pinmsg"></p>
     <p class="mute" style="font-size:14px;margin-bottom:0">Forgot it? The kit owner's PIN also works. Or between races, hold FINISH and GO on the timing box together for 15 seconds (3 beeps) – that clears the PIN so you can set a new one.</p>`;
   $("sheet").classList.add("on"); $("pinin").focus();
@@ -2026,7 +2031,7 @@ function hRow(name,val,w,pc,explain){ return `<div class="hrow"><div class="hhd"
 function healthRows(){ const b=st.batt, p=st.pi_temp, d=st.storage, c=st.batt_cfg||{}; let h="";
   if(b!=null) h+=hRow("Battery",`${b.toFixed(1)} V · about ${battPct(b)}%`,battWord(b),battPct(b),
     `${battUse()}12 V lithium (LiFePO4). Full 13.3–13.6 V · good 13.0 V or more · charge under 12.8 V · swap under 12.4 V. Reads a little lower while the siren and lights are on.${st.batt_old?" <b>Reading is over a minute old.</b>":""}`);
-  else if(st.role==="master"&&c.cmd&&!c.on) h+=`<div class="hrow"><div class="hhd"><span class="hn">Battery</span><span class="hv">Off</span></div><div class="hx">Not measured yet – wire the battery divider to GP26, then turn it on under Setup › Battery, power and owner lock.</div></div>`;
+  else if(st.role==="master"&&c.cmd&&!c.on) h+=`<div class="hrow"><div class="hhd"><span class="hn">Battery</span><span class="hv">Off</span></div><div class="hx">Not measured yet – wire the battery divider to GP26, then turn it on under System › Power › Battery reading.</div></div>`;
   if(p&&p.volt!=null) h+=hRow("Pi power supply",`${p.volt.toFixed(2)} V`,voltWord(p),(p.volt-4.5)/(5.25-4.5)*100,
     "Good: 5.0–5.2 V. Under 4.8 V the Pi can slow down or restart – check the 5 V converter and use a thick USB-C cable rated 5 A.");
   const pw=st.pwr; if(pw&&(p||pw.today)) h+=hRow("Power dips",pw.today?`${pw.today} today · last ${esc(pw.last)}`:"None today",pw.d10>=3?["Bad","bad"]:pw.d10?["Check","amb"]:pw.today?["Earlier","amb"]:["Good","good"],null,
@@ -2127,7 +2132,7 @@ function ownerSheet(kind){
 async function keyDo(v){ try{ const j=await (await fetch("/api/updkey",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:v})})).json();
   if(j.result==="ok"){ toast(v?"Key saved – updates checked":"Key removed"); closeSheet(); } else { const m=$("keymsg"); if(m) m.textContent=j.result; else toast(j.result); } }
   catch(e){ toast("No link to the timing Pi"); } lastKey=""; }
-function keySheet(){ sheet(`<h2>Updates key</h2><p class="mute">A read-only GitHub key, so the Pi can download updates from a private repository. Paste it once – it's saved on the Piter and left out of problem reports.</p>
+function keySheet(){ sheet(`<h2>Updates key</h2><p class="mute">A read-only GitHub key, so the Pi can download updates from a private repository. Paste it once – it's saved on the Pi and left out of problem reports.</p>
     <input type="password" id="keyin" autocomplete="off" placeholder="github_pat_…"><div class="row"><button class="btn pri" onclick="keyDo($('keyin').value.trim())">Save and test</button><button class="btn" onclick="closeSheet()">Cancel</button></div><p class="bad" id="keymsg"></p>`);
   setTimeout(()=>{ const i=$("keyin"); if(i) i.focus(); },50); }
 function kitSheet(){ sheet(`<h2>Hire kit list</h2><p class="mute">One item per line. Printed as a checklist with the role guides.</p>
@@ -2387,7 +2392,7 @@ function renderSystem(){
         `<button class="btn" onclick="offDo({net:{ssid:$('wssid').value,pass:$('wpass').value,addr:a_addr()}},'Saved')">Save</button>`);
       G.results+=row("Backup", st.backup?`<span class="${st.backup.ok?"ok":"bad"}">${st.backup.ok?"Copied "+esc(st.backup.at):esc(st.backup.msg)}</span>`:`<span class="mute">USB stick with an <b>IRB_backup</b> folder</span>`,
         master?`<button class="btn" onclick="post('/api/backup',{}).then(()=>toast('Backup done'))">Back up now</button>`:"");
-      G.box+=row("Timing box", st.connected?(st.faults.length?`<span class="bad">Wiring fault: ${esc(st.faults.join(", "))}</span>`
+      G.box+=row("Timing box", st.connected?(st.faults.length?`<span class="bad">Wiring fault: ${esc(laneSock(st.faults.join(", ")))}</span>`
           :`<span class="ok">Connected · wiring OK</span>`):`<span class="bad">Not connected – plug its USB cable into the Pi</span>`, "");
       if(master&&st.connected){ const e=st.estop||{};
         G.box+=row("Emergency stop", e.req?(e.on?`<span class="bad">STOP – pressed or not connected. Twist the button to release, or check its wiring: GP28 (pin 34) to GND, normally-closed contact</span>`
@@ -2422,7 +2427,7 @@ function renderSystem(){
             <div class="mute" style="font-size:13px">Shown next to changes made at the timing desk</div>`,
           `<button class="btn" onclick="setMyName($('myname').value);toast('Saved');lastKey='';render()">Save</button>`);
         if(master&&st.access&&a.regulars&&a.regulars.length) G.people+=row("Officials' phones", a.regulars.map(r=>`<span class="rchip">${esc(r.name)} · ${ROLE_NAME[r.role]}
-            <button class="btn sm" onclick="offDo({forget:'${esc(r.name).replace(/'/g,"")}'},'Forgotten')">✕</button></span>`).join(" ")+`<div class="mute" style="font-size:13px;margin-top:4px">These officials rejoin without asking again</div>`,"");
+            <button class="btn sm" data-n="${esc(r.name)}" onclick="offDo({forget:this.dataset.n},'Forgotten')">✕</button></span>`).join(" ")+`<div class="mute" style="font-size:13px;margin-top:4px">These officials rejoin without asking again</div>`,"");
         G.power+=row("Screen", `<span class="mute">${wakeMsg}</span>`, "");
         // Timing box and buttons: the button test lives here too
         if(st.has_test){ const lt=st.last_test, today=lt&&lt.date===st.today, can=st.connected&&(st.state==="IDLE"||st.state==="DONE")&&!st.test;
@@ -2458,7 +2463,7 @@ function renderSystem(){
           `<button class="btn ${st.co?"amber":""}" ${racing?"disabled":""} onclick="setCo(${!st.co})">${st.co?"Turn off":"Turn on"}</button>`);
         else G.race+=row("Changeovers", `<span class="mute">Needs timing box program v3.13 – update it under Updates</span>`, "");
         G.race+=row("Practice", st.practice?`<b class="bad">On – races aren't saved</b>`:`<span class="mute">Off – results saved</span>`,
-          `<button class="btn ${st.practice?"pri":""}" onclick="post('/api/practice',{on:${!st.practice}})">${st.practice?"Turn off":"Turn on"}</button>`);
+          `<button class="btn ${st.practice?"pri":""}" ${racing?"disabled":""} onclick="post('/api/practice',{on:${!st.practice}})">${st.practice?"Turn off":"Turn on"}</button>`);
         G.screens+=screensRows(row,true);
       }
   }
@@ -2556,8 +2561,8 @@ function picoRow(row,racing,ownLocked){ const p=st.pico_upd, busy=!!p.busy, dis=
 function picoAsk(){ const p=st.pico_upd;
   askYes(`Update the timing box to v${p.latest}? It takes about a minute and the buttons don't work meanwhile. Don't unplug it. If the new program doesn't start, the old one goes back by itself.`,
     ()=>post("/api/pico_update",{install:true}),"Yes, update",false); }
-function picoBack(){ const p=st.pico_upd;
-  askYes(`Put timing box program v${p.prev} back? Takes about a minute.`,()=>post("/api/pico_update",{rollback:true}),"Yes, go back"); }
+function picoBack(){ const p=st.pico_upd, lo=orderOn()&&p.prev&&p.prev.split(".").map(Number).reduce((a,x,i)=>a+x*(i?1:1000),0)<3014;
+  askYes(`Put timing box program v${p.prev} back? Takes about a minute.${lo?" That version has no lane order – the lanes go back to as wired (socket 1 = lane 1), so put the poles in socket order.":""}`,()=>post("/api/pico_update",{rollback:true}),"Yes, go back"); }
 // ---------- Raspberry Pi: home Wi-Fi / timing hotspot switch, power off ----------
 function wifiRow(row,racing){ const w=st.wifi, dis=racing||w.busy?"disabled":"";
   const stt=w.busy?`<b class="okb">Switching to ${esc(w.busy)}…</b><span class="mute"> · phones will drop off</span>`
@@ -2662,7 +2667,7 @@ function pageKey(){
   // redraw only when something shown has changed, so taps and open sections aren't lost
   if(!st) return JSON.stringify([tab,linkDown,tab==="history"?hist:0]);
   const k=[tab,linkDown,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
-  k.push(st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
+  k.push(st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
   if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
     st.state==="RACING"&&(st.elapsed||0)<5);
   else if(tab==="results") k.push(st.results);

@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.39.0"
+APP_VERSION = "1.39.1"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -44,7 +44,7 @@ DRAW_FILE = os.path.join(DATA, "liveheats_draw.json")
 FLAGS_FILE = os.path.join(DATA, "race_flags.json")
 ROLES_FILE = os.path.join(DATA, "crew_roles.json")     # roles team managers set where LiveHeats had none
 PROGRAM_FILE = os.path.join(DATA, "program.json")       # the running order of heats for the day
-TEMPLATES_FILE = os.path.join(DATA, "templates.json")   # saved programs to reuse     # which races are confirmed / entered in LiveHeats
+TEMPLATES_FILE = os.path.join(DATA, "templates.json")   # saved programs to reuse
 LIVEHEATS_API = "https://liveheats.com/api/graphql"
 # where updates come from (the club's GitHub repository). Only the Master can install one.
 UPDATE_URL = os.environ.get("IRB_UPDATE_URL", "https://raw.githubusercontent.com/Lifesavingequipment/Official-App/main/")
@@ -1395,9 +1395,6 @@ def brand_action(d):
         SETUP["done"] = bool(d["setup_done"])
     save_settings()
     return "ok"
-
-
-
 
 
 # ---------------- Raspberry Pi: home Wi-Fi / timing hotspot switch, safe power off ----------------
@@ -3051,9 +3048,6 @@ def allowed(role, path, data):
     return "%s can't do that" % who
 
 
-
-
-
 def save_flags():
     try:
         with open(FLAGS_FILE, "w", encoding="utf-8") as fh:
@@ -3441,7 +3435,6 @@ def load_program():
                                                "breaks", "timing") if k in p})
             checkin.update(p.get("checkin") or {})
             sent.update(p.get("sent") or {})
-            program["required"] = int(p.get("required") or 2) if str(p.get("required") or 2) in ("2", "3") else 2
     except (OSError, ValueError):
         pass
 
@@ -3453,7 +3446,6 @@ def save_program():
             d = {k: program[k] for k in ("mode", "items", "lh_sig", "manual", "seq", "last_block", "breaks", "timing")}
             d["checkin"] = checkin
             d["sent"] = sent
-            d["required"] = MARSH_NEED
             json.dump(d, fh)
     except OSError:
         pass
@@ -3913,13 +3905,6 @@ def heat_name(hid):
 
 
 def marshal_check(d):
-    if "required" in d:                      # how many heats of patients sit in marshalling
-        if str(d["required"]) not in ("2", "3"):
-            return "not allowed"
-        with lock:
-            program["required"] = int(d["required"])
-            save_program()
-        return "ok"
     if "sent" in d:                          # the Marshal has sent this heat's patients out on the water
         hid = str(d.get("heat", ""))
         with lock:
@@ -4160,18 +4145,6 @@ def select_heat(data):
             return "ok"
         if not have_heats():
             return "No heats yet - load the LiveHeats draw or add heats on the Program tab"
-        if data.get("next") and prog_on():
-            nxt = prog_after((S["heat"] or {}).get("heat_id"), 1)
-            if not nxt:
-                return "No more heats in the program - add more on the Program tab"
-            dv, h = heat_lookup(nxt[0])
-            if not h:
-                return "That heat is no longer in the LiveHeats draw - check the Program tab"
-            S["heat"] = heat_info(dv, h)
-            if dv["event"] or dv.get("manual"):
-                S["event"] = dv["event"]           # a typed-in "Other" event clears it (legs from presses)
-            save_settings()
-            return "ok"
         div_id = str(data.get("div") or (S["heat"] or {}).get("div_id") or "")
         dv = next((x for x in all_divisions() if x["id"] == div_id), None)
         if not dv:
@@ -4190,7 +4163,7 @@ def select_heat(data):
                 return "Heat not found in the loaded draw"
         S["heat"] = heat_info(dv, h)
         if dv["event"] or dv.get("manual"):
-            S["event"] = dv["event"]           # the division says which event it is       # the division says which event it is
+            S["event"] = dv["event"]           # the division says which event it is
         save_settings()
     return "ok"
 
@@ -4494,7 +4467,8 @@ def handle_line(line):
         S["co_cmd"] = bool(d.get("co_cmd"))
         S["order_cmd"] = bool(d.get("order_cmd"))       # timing box v3.14+: lane order set from the beach
         S["order"] = [int(x) for x in d.get("order") or []] or None
-        S["learn"] = None
+        lg = d.get("learning")                          # v3.15: still setting the lane order after a reconnect
+        S["learn"] = [int(x) for x in lg] if isinstance(lg, list) else None
         pico_minleg()
         pico_lanes()
         if S["co_cmd"] and bool(d.get("co")) != S["co"]:
@@ -5521,6 +5495,9 @@ class H(BaseHTTPRequestHandler):
             self.send(200, json.dumps({"result": r}))
         elif self.path.startswith("/api/practice"):
             with lock:
+                if S["state"] in ("ARMED", "RACING"):
+                    self.send(200, json.dumps({"result": "Switch practice between races"}))
+                    return
                 S["practice"] = bool(data.get("on"))
                 if not S["practice"]:               # practice over: its heats are ready to race for real
                     for hid in practice_raced:
@@ -5563,8 +5540,6 @@ def lan_ip():
         return ip
     except OSError:
         return WIFI["ip"] or None            # no route out (hotspot, no internet)
-
-
 
 
 # ---------- the app's screens (web/): read once at start; fetched again if a kit is missing them ----------

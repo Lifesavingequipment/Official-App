@@ -1,18 +1,18 @@
 {
- "app": "1.39.0",
- "pico": "3.14",
- "sha256": "87edef95b21e211a18b6261c7e75941d70d4a7630036dce327572fb060d32419",
+ "app": "1.39.1",
+ "pico": "3.15",
+ "sha256": "96d509c1bd8f5b39f641959ff55e8db2ba6f826f256caf990d7ea1fde246b222",
  "files": {
-  "officials_app.py": "87edef95b21e211a18b6261c7e75941d70d4a7630036dce327572fb060d32419",
+  "officials_app.py": "96d509c1bd8f5b39f641959ff55e8db2ba6f826f256caf990d7ea1fde246b222",
   "web/app.css": "e83598176e61f7b1502de46f84943ae62b233580149291ecbf8027a3bc632260",
-  "web/app.js": "0d1f0ffe110e80af6de561705afe16f017aa5b0b6886a8f22e44559c5d000c02",
+  "web/app.js": "386e7000d269c126468c773c81f905049a0420592a001df5f075c6d9c273495c",
   "web/awake.mp4": "7f975ee9a493af1fd9d1227216fc998b412f596e0a42cc78426b7d6ee8950357",
   "web/index.html": "4c2ed7e1b6dba2da691b55b12a374d956b80ba72c0bfa2ff075ae7e8dc77ef49",
   "web/inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
   "web/qrcode.js": "a424fda1d41b54645169be5de56c896de720f088ca546a3d470dc4d66d7e069e"
  },
- "pico_sha256": "0be6d5820b96f8aef90895f4395f71b10896bab92a7f2f28ec7900ef3cab8cff",
+ "pico_sha256": "575d466541d52e3ba5d5bd321a5587637dfdab1f77f48075dd4d8ff53abd75f2",
  "notes": [
-  "Lane order: put the poles out in any order, then System \u203a Race setup \u203a Lane order \u203a Set and press each pole's button in beach order (lane 1 first). Each light then flashes its lane number. Needs timing box v3.14"
+  "Fixes from the full code check: SET/GO buttons work straight after a long emergency stop; Practice can't be switched during a race; Team Manager program shows heat names; the lane order card survives a reconnect (timing box v3.15); clearer help and troubleshooting"
  ]
 }
