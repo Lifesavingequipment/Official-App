@@ -446,6 +446,11 @@ const TROUBLE=[
   ["The app seems frozen, or an update says \"Already updating\"","",[
     "Wait a minute – the app restarts itself if it stops answering.",
     "Still stuck? System › Kit owner › Power › Restart, or switch the Pi off at the wall, wait 10 seconds and switch it on. Nothing is lost."]],
+  ["Can't reach the kit from home","Remote access is on, but the address won't open.",[
+    "The kit needs internet – check System › Kit owner › Wi-Fi.",
+    "Your phone or laptop needs the Tailscale app switched on, signed in to the same account.",
+    "Use the address under Owner and hire › Remote access, e.g. http://irb-kit-1:8080.",
+    "Still nothing? connect.raspberrypi.com › your kit › Remote shell, and run:  sudo systemctl restart irb-timing"]],
   ["Updates won't install","\"Couldn't check for updates\" or \"Locked by the owner\".",[
     "The Pi needs internet just while updating – System › Kit owner › Wi-Fi.",
     "Locked by the owner: only the kit owner installs updates.",
@@ -938,7 +943,7 @@ let undoT=null;
 function showUndo(text,back,fn){ const u=$("undo"); $("undotxt").textContent=text; u.classList.add("on");
   $("undobtn").onclick=()=>{ u.classList.remove("on"); if(fn) fn(); else cmd(back); };
   clearTimeout(undoT); undoT=setTimeout(()=>u.classList.remove("on"),7000); }
-function closeSheet(){ inetOpen=false; inetPick=null; $("sheet").classList.remove("on"); }
+function closeSheet(){ inetOpen=false; inetPick=null; remOpen=""; $("sheet").classList.remove("on"); }
 let yesFn=null;
 function askYes(q,fn,yes,red){ yesFn=fn;
   const m=String(q).match(/^([^?]{1,120}\?)\s+([\s\S]+)$/), t=m?m[1]:q, more=m?m[2]:"";   // the question as the title, the details underneath
@@ -2438,6 +2443,7 @@ function renderSystem(){
             :`<span class="mute">Not set – only needed once the GitHub repository is private</span>`,
           `<button class="btn" onclick="keySheet()">${st.upd_key?"Change":"Add"}</button>${st.upd_key?`<button class="btn" onclick="askYes('Remove the updates key? Updates stop working if the repository is private.',()=>keyDo(''),'Yes, remove')">Remove</button>`:""}`);
         if(!st.pico_upd) G.upd+=row("Timing box program", st.connected?`v${esc(st.fw||"?")}${st.port?`<div class="mute" style="font-size:13px">USB ${esc(st.port)}</div>`:""}`:`<span class="mute">Not connected</span>`, "");
+        if(master&&st.remote) remoteRows(G, ownLocked, row);
         if(master) G.owner+=row("Hire-out reset", !(st.owner&&st.owner.set)?`<span class="mute">Set an owner PIN first – then this gets the kit ready for the next hirer</span>`
             :`<span class="mute">Ready for the next hirer: saves today, then clears results, officials, the timing desk PIN, the join-card Wi-Fi and the club name</span>`,
           st.owner&&st.owner.set?`<button class="btn red" ${racing?"disabled":""} onclick="hireSheet()">Reset for next hire</button>`:"");
@@ -2604,6 +2610,57 @@ function inetRow(row){ const i=st.inet;
   return row("Internet Wi-Fi", inetWord(i)+(i.msg?`<div class="${/^Joined|^Forgot/.test(i.msg)?"ok":"warn"}" style="margin-top:4px">${esc(i.msg)}</div>`:""),
     `<button class="btn ${i.name&&i.net==="full"?"":"pri"}" onclick="inetSheet()">Choose</button>`, !i.name&&!i.busy?"hi":""); }
 let inetOpen=false, inetPick=null, inetKey="";
+// ---------- remote access: Tailscale (this app from the owner's phone, anywhere) + Pi Connect (backup terminal) ----------
+let remOpen="", remKey="";
+function remoteRows(G,locked,row){ const r=st.remote, t=r.ts, c=r.pc, busy=r.busy, dis=busy?"disabled":"";
+  const btn=(svc,act,label,cls="")=>locked?"":`<button class="btn ${cls}" ${dis} onclick="remDo('${svc}','${act}')">${label}</button>`;
+  const addr=`http://${esc(t.host||r.name)}:8080`;
+  let tv, tb="";
+  if(!t.inst){ tv=`<span class="mute">Not installed – open this app on your phone from anywhere the kit has internet</span>`; tb=btn("ts","install","Install"); }
+  else if(t.state==="Running"){ tv=`<span class="ok">On</span><span class="mute"> · from your phone: <b>${addr}</b></span>`; tb=btn("ts","off","Turn off")+(locked?"":`<button class="btn" ${dis} onclick="remSheet('ts')">Details</button>`); }
+  else if(t.state==="NeedsLogin"){ tv=`<span class="warn-t">Waiting for you to approve this kit</span>`; tb=locked?"":`<button class="btn pri" onclick="remSheet('ts')">Sign in</button>`; }
+  else { tv=`<span class="mute">${t.state==="Stopped"?"Off":"Installed – not signed in yet"}</span>`; tb=t.state==="Stopped"?btn("ts","on","Turn on","pri"):(locked?"":`<button class="btn pri" onclick="remSheet('ts')">Sign in</button>`); }
+  G.owner+=row("Remote access", tv+(locked?`<div class="mute" style="font-size:13px">Unlock with the owner PIN to change</div>`:""), tb);
+  let cv, cb="";
+  if(!c.inst){ cv=`<span class="mute">Pi Connect not installed – a backup way in (a terminal in any browser) if the app ever won't open</span>`; cb=btn("pc","install","Install"); }
+  else if(c.signed){ cv=`<span class="ok">Signed in</span><span class="mute"> · connect.raspberrypi.com › ${esc(r.name)} › Remote shell${c.screen?" or Screen sharing":""}</span>`; cb=btn("pc","off","Turn off"); }
+  else if(c.url){ cv=`<span class="warn-t">Waiting for you to approve this kit</span>`; cb=locked?"":`<button class="btn pri" onclick="remSheet('pc')">Sign in</button>`; }
+  else { cv=`<span class="mute">${c.on?"Not signed in":"Off"}</span>`; cb=locked?"":`<button class="btn pri" onclick="remSheet('pc')">Sign in</button>`; }
+  G.owner+=row("Backup access", cv, cb);
+  if(busy||r.msg) G.owner+=row("", busy?`<span class="mute">${esc(busy)}…</span>`:`<span class="mute">${esc(r.msg)}</span>`, ""); }
+async function remDo(svc,act,extra){ const r=await post("/api/remote",Object.assign({svc,act},extra||{})); if(r!=="ok") toast(r); else { lastKey=""; await poll(); } }
+function remSheet(svc){ remOpen=svc; remKey=""; remDraw(); $("sheet").classList.add("on");
+  const r=st.remote; if(svc==="ts"&&r.ts.state!=="Running"&&!r.ts.url&&!r.busy) remDo("ts","signin",{name:r.name});
+  if(svc==="pc"&&!r.pc.signed&&!r.pc.url&&!r.busy) remDo("pc","signin"); }
+function remDraw(){ if(!remOpen) return; const r=st.remote, t=r.ts, c=r.pc; let h;
+  if(remOpen==="ts"){
+    if(t.state==="Running") h=`<h2>Remote access is on</h2>
+      <p>This kit is <b>${esc(t.host||r.name)}</b> in your Tailscale.</p>
+      <ol><li>On your phone or laptop, open the Tailscale app and make sure it's on.</li>
+      <li>Open <b>http://${esc(t.host||r.name)}:8080</b>${t.ip?` – or <b>http://${esc(t.ip)}:8080</b>`:""}.</li>
+      <li>Log in with the owner PIN (or the timing desk PIN) for the timing desk view.</li></ol>
+      <p class="mute">Once, in the Tailscale admin page (login.tailscale.com › Machines › ${esc(t.host||r.name)} › ⋯): <b>Disable key expiry</b>, so the kit never has to sign in again.</p>
+      <div class="row"><button class="btn" onclick="askYes('Sign this kit out of Tailscale? You will need to sign it in again to reach it remotely.',()=>remDo('ts','signout'),'Sign out')">Sign out</button>
+      <button class="btn" onclick="closeSheet()">Close</button></div>`;
+    else h=`<h2>Remote access – sign in</h2>
+      <p class="mute">Tailscale links this kit to your account, so only your phones and laptops can reach it – nothing is opened to the internet. The kit needs internet for this.</p>
+      <label class="mute">Kit name</label><div class="row"><input id="remname" value="${esc(r.name)}" maxlength="40" style="flex:1"><button class="btn" ${r.busy?"disabled":""} onclick="remDo('ts','signin',{name:$('remname').value})">Use</button></div>
+      ${t.url?`<p><b>Scan with your phone</b> (or open the link) and approve the kit with your Tailscale account:</p>
+      <div style="text-align:center">${qrSvg(t.url,220)}</div><p style="word-break:break-all"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></p>
+      <p class="mute">This page updates by itself once it's approved.</p>`:`<p class="mute">${r.busy?esc(r.busy)+"…":r.msg?esc(r.msg):"Getting the sign-in link…"}</p>`}
+      <div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`;
+  } else {
+    if(c.signed) h=`<h2>Pi Connect is signed in</h2>
+      <p>From any browser: <b>connect.raspberrypi.com</b> › ${esc(r.name)} › <b>Remote shell</b> – a terminal on the Pi, even if the app won't open.</p>
+      <div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`;
+    else h=`<h2>Backup access – sign in</h2>
+      <p class="mute">Raspberry Pi Connect gives you a terminal on this Pi from any browser – the way in if the app itself ever stops. Sign in with a Raspberry Pi ID (free). The kit needs internet for this.</p>
+      ${c.url?`<p><b>Scan with your phone</b> (or open the link), sign in and name the device <b>${esc(r.name)}</b>:</p>
+      <div style="text-align:center">${qrSvg(c.url,220)}</div><p style="word-break:break-all"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a></p>
+      <p class="mute">This page updates by itself once it's done.</p>`:`<p class="mute">${r.busy?esc(r.busy)+"…":r.msg?esc(r.msg):"Getting the sign-in link…"}</p>`}
+      <div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`;
+  }
+  $("sheetin").innerHTML=h; }
 function inetSheet(scan){ inetOpen=true; if(scan!==false&&(!st.inet.scanned||Date.now()/1000-st.inet.scanned>60)&&!st.inet.busy) post("/api/inet",{scan:true}); inetDraw(); $("sheet").classList.add("on"); }
 function inetDraw(){ if(!inetOpen) return; const i=st.inet, bars=n=>n>=70?"▂▄▆█":n>=45?"▂▄▆":n>=25?"▂▄":"▂";
   const savedS=new Set(i.saved.map(x=>x.ssid)), near=new Set(i.scan.map(x=>x.ssid));
@@ -2667,7 +2724,7 @@ function pageKey(){
   // redraw only when something shown has changed, so taps and open sections aren't lost
   if(!st) return JSON.stringify([tab,linkDown,tab==="history"?hist:0]);
   const k=[tab,linkDown,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
-  k.push(st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
+  k.push(st.remote,st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
   if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
     st.state==="RACING"&&(st.elapsed||0)<5);
   else if(tab==="results") k.push(st.results);
@@ -2830,6 +2887,7 @@ async function poll(){
   if(location.hash==="#team"&&Date.now()-tmAt>((tmData&&(tmData.upcoming||[]).some(u=>u.alert))?2500:5000)){ tmAt=Date.now(); if(tmView==="program") await loadProg(); else if(tmView==="results") await loadHist(); else await loadTeam(); }
   if(!holding) render();
   if(pwOffOpen&&st&&!linkDown) offDraw();
+  if(remOpen&&st&&st.remote&&$("sheet").classList.contains("on")){ const k=JSON.stringify(st.remote); if(k!==remKey){ remKey=k; remDraw(); } }
   if(inetOpen&&!inetPick&&st&&st.inet&&$("sheet").classList.contains("on")){ const k=JSON.stringify(st.inet); if(k!==inetKey){ inetKey=k; inetDraw(); } }
   const c=$("clock"); if(c&&st&&!linkDown) c.textContent=clock(st.elapsed||0);
   setTimeout(poll, tab==="race"&&st&&st.state==="RACING"?100:400);

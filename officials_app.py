@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.39.1"
+APP_VERSION = "1.40.0"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -164,6 +164,8 @@ def load_settings():
                 REPORT["cap"] = int(s["report"].get("cap") or 50)
             except (TypeError, ValueError):
                 REPORT["cap"] = 50
+        if isinstance(s.get("remote_name"), str) and s["remote_name"].strip():
+            REMOTE["name"] = remote_name_ok(s["remote_name"])
         if isinstance(s.get("kit"), str) and s["kit"].strip():
             KIT["text"] = s["kit"][:2000]
         if find_event(s.get("event", "")):
@@ -213,7 +215,7 @@ def save_settings():
             json.dump({"event": S["event"], "heat": S["heat"], "master_pin": PINS["master"], "officials": officials,
                        "access_day": access_day[0], "regulars": regulars, "net": NET, "last_test": S["last_test"],
                        "setup_done": SETUP["done"], "brand": BRAND, "owner_pin": OWNER["pin"], "events": EVENTS[1:],
-                       "kit": KIT["text"], "upd_key": UPD_KEY["v"], "pico_prev": PICO_UPD["prev"],
+                       "kit": KIT["text"], "remote_name": REMOTE["name"], "upd_key": UPD_KEY["v"], "pico_prev": PICO_UPD["prev"],
                        "club_codes": CLUB_CODES, "coaches": COACHES, "lanes_use": LANES["use"], "mode": MODE["v"],
                        "report": {k: REPORT[k] for k in ("to", "from", "pw", "last", "route", "err", "web", "key", "kit", "cap") if k in REPORT}}, fh)
     except OSError:
@@ -794,6 +796,232 @@ def new_event(d):
         save_settings()
     note("New event started - the last one is saved in %s" % folder)
     return "ok:" + os.path.basename(folder)
+
+
+# ---------------- remote access: Tailscale (the app from the owner's phone) + Raspberry Pi Connect (backup terminal) ----------------
+TS = os.environ.get("IRB_TAILSCALE") or "tailscale"
+RPC = os.environ.get("IRB_RPICONNECT") or "rpi-connect"
+TS_INSTALL = os.environ.get("IRB_TS_INSTALL") or "curl -fsSL https://tailscale.com/install.sh | sh"
+RPC_INSTALL = os.environ.get("IRB_RPC_INSTALL") or "apt-get update -qq; apt-get install -y rpi-connect"
+REMOTE = {"name": "irb-kit-1", "busy": "", "msg": "", "checked": 0,
+          "ts": {"inst": False, "state": "", "url": "", "host": "", "dns": "", "ip": "", "expiry": ""},
+          "pc": {"inst": False, "on": False, "signed": False, "url": "", "shell": False, "screen": False}}
+remote_lock = threading.Lock()
+remote_wake = threading.Event()          # an action wakes the status loop straight away
+
+
+def remote_test():
+    return bool(os.environ.get("IRB_TAILSCALE") or os.environ.get("IRB_RPICONNECT"))
+
+
+def remote_run(args, root=False, timeout=60, user_env=False):
+    env = None
+    if user_env and IS_LINUX and hasattr(os, "getuid"):
+        run = "/run/user/%d" % os.getuid()                      # rpi-connect is a per-user service
+        env = dict(os.environ, XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR") or run,
+                   DBUS_SESSION_BUS_ADDRESS=os.environ.get("DBUS_SESSION_BUS_ADDRESS") or "unix:path=%s/bus" % run)
+    try:
+        r = subprocess.run(as_root(args, remote_test()) if root else args, capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, (r.stdout or ""), (r.stderr or "").strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", str(e)
+
+
+def remote_name_ok(n):
+    n = re.sub(r"[^a-z0-9-]+", "-", str(n or "").strip().lower()).strip("-")[:40]
+    return n or "irb-kit-1"
+
+
+def remote_poll():
+    """how Tailscale and Pi Connect are doing - cheap commands, run every few seconds while signing in"""
+    t, c = REMOTE["ts"], REMOTE["pc"]
+    t["inst"] = bool(shutil.which(TS))
+    if t["inst"]:
+        rc, out, err = remote_run([TS, "status", "--json"], timeout=10)
+        try:
+            j = json.loads(out or "{}")
+        except ValueError:
+            j = {}
+        me = j.get("Self") or {}
+        t["state"] = j.get("BackendState") or ("Stopped" if "stopped" in (out + err).lower() else "NoState")
+        t["url"] = j.get("AuthURL") or (t["url"] if t["state"] == "NeedsLogin" else "")
+        t["host"] = me.get("HostName") or ""
+        t["dns"] = (me.get("DNSName") or "").rstrip(".")
+        ips = [x for x in (me.get("TailscaleIPs") or j.get("TailscaleIPs") or []) if "." in x]
+        t["ip"] = ips[0] if ips else ""
+        t["expiry"] = me.get("KeyExpiry") or ""
+    c["inst"] = bool(shutil.which(RPC))
+    if c["inst"]:
+        rc, out, err = remote_run([RPC, "status"], timeout=10, user_env=True)
+        low = (out + "\n" + err).lower()
+        c["on"] = not rc and "signed in" in low
+        c["signed"] = bool(re.search(r"signed in:\s*yes", low))
+        c["shell"] = bool(re.search(r"remote shell:\s*allowed", low))
+        c["screen"] = bool(re.search(r"screen sharing:\s*allowed", low))
+        if c["signed"]:
+            c["url"] = ""
+    REMOTE["checked"] = time.time()
+
+
+def remote_loop():
+    while True:
+        try:
+            remote_poll()
+        except Exception as e:
+            note_held("Remote access check: %s" % e)
+        waiting = REMOTE["ts"]["state"] == "NeedsLogin" or (REMOTE["pc"]["url"] and not REMOTE["pc"]["signed"]) or REMOTE["busy"]
+        remote_wake.wait(3 if waiting else 60)
+        remote_wake.clear()
+
+
+def remote_bg(label, fn):
+    def go():
+        with remote_lock:
+            REMOTE["busy"], REMOTE["msg"] = label, ""
+            try:
+                REMOTE["msg"] = fn() or ""
+            except Exception as e:
+                REMOTE["msg"] = "Didn't work: %s" % e
+            finally:
+                REMOTE["busy"] = ""
+                remote_wake.set()
+        if REMOTE["msg"]:
+            note(REMOTE["msg"])
+    threading.Thread(target=go, daemon=True).start()
+
+
+def find_url(text, host):
+    m = re.search(r"https://%s\S*" % re.escape(host), text or "")
+    return m.group(0).rstrip(".,)") if m else ""
+
+
+def ts_up():
+    # 'tailscale up' waits until someone approves the kit, so it runs on in the background; the sign-in link comes from status
+    me = os.environ.get("USER") or ""
+    if me and not remote_test():
+        remote_run([TS, "set", "--operator=" + me], root=True, timeout=20)
+    args = as_root([TS, "up", "--ssh", "--accept-dns=false", "--hostname=" + REMOTE["name"]], remote_test())
+    try:
+        pr = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as e:
+        return "Tailscale didn't start: %s" % e
+    got, end = "", time.time() + 25
+    while time.time() < end:
+        remote_poll()
+        t = REMOTE["ts"]
+        if t["state"] == "Running":
+            return "Remote access on"
+        if t["url"]:
+            return ""
+        if pr.poll() is not None:
+            got += pr.stdout.read() or ""
+            u = find_url(got, "login.tailscale.com")
+            if u:
+                REMOTE["ts"]["url"] = u
+                return ""
+            if pr.returncode:
+                return "Tailscale didn't start: " + (got.strip().splitlines() or ["no answer"])[-1][:200]
+            return ""
+        time.sleep(1)
+    return "" if REMOTE["ts"]["url"] else "No sign-in link yet - check the kit has internet"
+
+
+def pc_signin():
+    me = os.environ.get("USER") or ""
+    if me and not remote_test():
+        remote_run(["loginctl", "enable-linger", me], root=True, timeout=20)   # the terminal works with nobody logged in
+    remote_run([RPC, "on"], timeout=30, user_env=True)
+    remote_run([RPC, "shell", "on"], timeout=20, user_env=True)
+    run = "/run/user/%d" % os.getuid() if hasattr(os, "getuid") else ""
+    env = dict(os.environ, XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR") or run,
+               DBUS_SESSION_BUS_ADDRESS=os.environ.get("DBUS_SESSION_BUS_ADDRESS") or "unix:path=%s/bus" % run) if run else None
+    try:
+        pr = subprocess.Popen([RPC, "signin"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    except OSError as e:
+        return "Pi Connect didn't start: %s" % e
+    got = []
+
+    def read():
+        for line in pr.stdout:
+            got.append(line)
+    threading.Thread(target=read, daemon=True).start()
+    end = time.time() + 25
+    while time.time() < end:
+        u = find_url("".join(got), "connect.raspberrypi.com")
+        if u:
+            REMOTE["pc"]["url"] = u
+            return ""
+        if pr.poll() is not None and not any("http" in x for x in got):
+            break
+        time.sleep(0.5)
+    remote_poll()
+    if REMOTE["pc"]["signed"]:
+        return "Pi Connect signed in"
+    tail = "".join(got).strip().splitlines()
+    return "Pi Connect didn't give a sign-in link" + (": " + tail[-1][:200] if tail else " - check the kit has internet")
+
+
+def remote_action(d):
+    if not owner_ok():
+        return OWNER_MSG
+    if REMOTE["busy"]:
+        return "Busy: " + REMOTE["busy"]
+    a, svc = str(d.get("act") or ""), str(d.get("svc") or "")
+    if "name" in d:
+        REMOTE["name"] = remote_name_ok(d["name"])
+        save_settings()
+    if svc == "ts":
+        if a == "install":
+            def inst():
+                rc, out, err = remote_run(["sh", "-c", TS_INSTALL], root=True, timeout=900)
+                return "Tailscale installed" if not rc else "Tailscale didn't install: " + ((err or out).strip().splitlines() or ["check the internet"])[-1][:200]
+            remote_bg("Installing Tailscale (a minute or two)", inst)
+            return "ok"
+        if a in ("signin", "on"):
+            remote_bg("Starting Tailscale", ts_up)
+            return "ok"
+        if a == "off":
+            remote_bg("Turning Tailscale off", lambda: "Remote access off" if not remote_run([TS, "down"], root=True, timeout=30)[0] else "Tailscale didn't stop")
+            return "ok"
+        if a == "signout":
+            remote_bg("Signing Tailscale out", lambda: "Tailscale signed out" if not remote_run([TS, "logout"], root=True, timeout=30)[0] else "Tailscale didn't sign out")
+            return "ok"
+        if a == "rename":
+            remote_bg("Renaming", lambda: "Kit name now " + REMOTE["name"] if not remote_run([TS, "set", "--hostname=" + REMOTE["name"]], root=True, timeout=30)[0] else "Tailscale didn't take the name")
+            return "ok"
+    if svc == "pc":
+        if a == "install":
+            def inst():
+                rc, out, err = remote_run(["sh", "-c", RPC_INSTALL], root=True, timeout=900)
+                return "Pi Connect installed" if not rc else "Pi Connect didn't install: " + ((err or out).strip().splitlines() or ["check the internet"])[-1][:200]
+            remote_bg("Installing Pi Connect (a minute or two)", inst)
+            return "ok"
+        if a == "signin":
+            remote_bg("Starting Pi Connect", pc_signin)
+            return "ok"
+        if a == "on":
+            remote_bg("Turning Pi Connect on", lambda: "Pi Connect on" if not remote_run([RPC, "on"], timeout=30, user_env=True)[0] else "Pi Connect didn't start")
+            return "ok"
+        if a == "off":
+            remote_bg("Turning Pi Connect off", lambda: "Pi Connect off" if not remote_run([RPC, "off"], timeout=30, user_env=True)[0] else "Pi Connect didn't stop")
+            return "ok"
+        if a == "signout":
+            remote_bg("Signing Pi Connect out", lambda: "Pi Connect signed out" if not remote_run([RPC, "signout"], timeout=30, user_env=True)[0] else "Pi Connect didn't sign out")
+            return "ok"
+    if a == "check":
+        remote_poll()
+        return "ok"
+    return "not allowed"
+
+
+def remote_view():
+    t, c = REMOTE["ts"], REMOTE["pc"]
+    v = {"name": REMOTE["name"], "busy": REMOTE["busy"], "msg": REMOTE["msg"],
+         "ts": {k: t[k] for k in ("inst", "state", "host", "dns", "ip", "expiry")},
+         "pc": {k: c[k] for k in ("inst", "on", "signed", "shell", "screen")}}
+    if owner_ok():                       # a sign-in link adds the kit to whoever opens it: the owner only
+        v["ts"]["url"], v["pc"]["url"] = t["url"], c["url"]
+    return v
 
 
 def hire_reset(d):
@@ -4989,6 +5217,7 @@ def snapshot(role="master", local=True, tok=None):
             d["owner"] = {"set": bool(OWNER["pin"]), "open": bool(OWNER["pin"]) and owner_ok(),
                           "mins": max(0, int((OWNER["open_until"] - time.time()) // 60) + 1) if OWNER["pin"] and owner_ok() else 0}
             d["kit"] = KIT["text"]
+            d["remote"] = remote_view()
             d["upd_key"] = bool(UPD_KEY["v"])
             mail_day()
             d["report"] = {"to": REPORT["to"], "from": REPORT["from"], "last": REPORT["last"], "queued": report_queued(), "err": REPORT.get("err", ""),
@@ -5299,6 +5528,10 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/pico_update"):      # Master: send a new program to the timing box
             r = pico_update_action(data) if self.role() == "master" else "Only the timing desk can update the timing box"
+            self.send(200, json.dumps({"result": r}))
+            return
+        if self.path.startswith("/api/remote"):           # owner: Tailscale and Pi Connect
+            r = remote_action(data) if self.role() == "master" else "Only the timing desk can do that"
             self.send(200, json.dumps({"result": r}))
             return
         if self.path.startswith("/api/update"):           # Master: check / install / roll back
@@ -5741,7 +5974,9 @@ def main():
     threading.Thread(target=temp_loop, daemon=True).start()          # Pi temperature (box in the sun)
     loc_load()
     mail_load()
-    threading.Thread(target=report_loop, daemon=True).start()        # problem reports waiting for internet
+    threading.Thread(target=report_loop, daemon=True).start()
+    if IS_LINUX or remote_test():
+        threading.Thread(target=remote_loop, daemon=True).start()   # Tailscale / Pi Connect status        # problem reports waiting for internet
     threading.Thread(target=loc_loop, daemon=True).start()           # venue, GPS, weather and tides
     threading.Thread(target=resil_setup, daemon=True).start()        # Pi: watchdogs + logs kept (once)
     threading.Thread(target=watchdog_loop, daemon=True).start()      # Pi: "still alive" to systemd
