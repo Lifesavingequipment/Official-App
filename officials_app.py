@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.36.1"
+APP_VERSION = "1.37.0"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -574,32 +574,103 @@ def update_check():
     except Exception as e:
         UPD.update(msg=upd_error(e), checked=datetime.now().strftime("%H:%M"))
         return UPD
+    files = info.get("files") if isinstance(info.get("files"), dict) else None
     UPD.update(latest=str(info.get("app") or ""), notes=[str(n)[:200] for n in (info.get("notes") or [])][:12],
                sha=str(info.get("sha256") or ""), pico=str(info.get("pico") or ""), pico_sha=str(info.get("pico_sha256") or ""),
+               files={str(k): str(v) for k, v in files.items()} if files else None,
                checked=datetime.now().strftime("%H:%M"), msg="")
     return UPD
 
 
+# ---- the app is a set of files (officials_app.py, and web/ from v1.38). An update downloads the whole set into
+# a holding folder, checks every file's fingerprint and that the server loads, and only then swaps them in.
+# The set it replaces is kept in Old/, and Go back puts that whole set back. ----
+STAGE_DIR = os.path.join(BASE, ".update_new")
+SAFE_PATH = re.compile(r"^(officials_app\.py|web/[A-Za-z0-9_.-]+)$")
+KEEP_OLD = 6
+
+
+def app_files():
+    """the files that make up the running app"""
+    out = ["officials_app.py"]
+    web = os.path.join(BASE, "web")
+    if os.path.isdir(web):
+        out += ["web/" + f for f in sorted(os.listdir(web)) if SAFE_PATH.match("web/" + f)]
+    return out
+
+
 def backups():
-    return sorted(glob.glob(os.path.join(OLD_DIR, "officials_app_*.py")), reverse=True)
+    """saved earlier versions, newest first: a folder per set (v1.37+) or a single officials_app_*.py (older)"""
+    found = glob.glob(os.path.join(OLD_DIR, "officials_app_*.py")) + [d for d in glob.glob(os.path.join(OLD_DIR, "set_*")) if os.path.isdir(d)]
+    stamp = lambda p: re.sub(r"^(officials_app_|set_)", "", os.path.basename(p))
+    return sorted(found, key=stamp, reverse=True)
 
 
-def swap_in(code, label):
-    # check the new program is whole, keep a copy of this one, then put the new one in place
+def save_current(label):
+    """keep a copy of the running set in Old/set_<when>_v<version>/"""
+    os.makedirs(OLD_DIR, exist_ok=True)
+    d = os.path.join(OLD_DIR, "set_%s_v%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"), APP_VERSION))
+    for f in app_files():
+        src = os.path.join(BASE, f)
+        if os.path.isfile(src):
+            os.makedirs(os.path.dirname(os.path.join(d, f)), exist_ok=True)
+            shutil.copy2(src, os.path.join(d, f))
+    for old in backups()[KEEP_OLD:]:                   # only the last few are worth the space
+        shutil.rmtree(old, ignore_errors=True) if os.path.isdir(old) else os.remove(old)
+    return d
+
+
+def stage_check(stage, version=None):
+    """the set in the holding folder is whole: the server compiles (and is the version expected)"""
+    try:
+        with open(os.path.join(stage, "officials_app.py"), encoding="utf-8") as fh:
+            code = fh.read()
+    except OSError:
+        return "That version has no officials_app.py - not installed"
     try:
         compile(code, "officials_app.py", "exec")
     except SyntaxError as e:
         return "That version is damaged (line %s) - not installed" % e.lineno
-    me = os.path.abspath(__file__)
-    os.makedirs(OLD_DIR, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    shutil.copy2(me, os.path.join(OLD_DIR, "officials_app_%s_v%s.py" % (stamp, APP_VERSION)))
-    tmp = me + ".new"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(code)
-    os.replace(tmp, me)
+    if version and ('APP_VERSION = "%s"' % version) not in code:
+        return "The download didn't match - GitHub may still be updating. Try again in a few minutes."
+    return ""
+
+
+def swap_set(stage, label):
+    """put the checked set in place: web files first, the server last (it only runs after the restart)"""
+    save_current(label)
+    names = []
+    for root, _, fs in os.walk(stage):
+        for f in fs:
+            rel = os.path.relpath(os.path.join(root, f), stage).replace(os.sep, "/")
+            if SAFE_PATH.match(rel):
+                names.append(rel)
+    for rel in sorted(names, key=lambda r: r == "officials_app.py"):
+        dst = os.path.join(BASE, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + ".new"
+        shutil.copy2(os.path.join(stage, rel), tmp)
+        os.replace(tmp, dst)
     note("Program %s by the timing desk - restarting" % label)
     return "ok"
+
+
+def download_set(info):
+    """every file of the new version into the holding folder, each checked against its fingerprint"""
+    files = info.get("files") or {"officials_app.py": info.get("sha") or ""}
+    shutil.rmtree(STAGE_DIR, ignore_errors=True)
+    os.makedirs(STAGE_DIR)
+    for rel, sha in files.items():
+        if not SAFE_PATH.match(rel):
+            return "The update lists a file it shouldn't (%s) - not installed" % rel[:60]
+        raw = fetch_url(rel, timeout=60)
+        if sha and hashlib.sha256(raw).hexdigest() != sha:
+            return "The download didn't match - GitHub may still be updating. Try again in a few minutes."
+        dst = os.path.join(STAGE_DIR, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "wb") as fh:
+            fh.write(raw)
+    return stage_check(STAGE_DIR, info.get("latest"))
 
 
 def restart_soon():
@@ -633,29 +704,37 @@ def update_action(d):
                 return info["msg"]
             if vtuple(info["latest"]) <= vtuple(APP_VERSION) and not d.get("again"):
                 return "You already have the newest version (v%s)" % APP_VERSION
-            raw = fetch_url("officials_app.py", timeout=60)
-            if info.get("sha") and hashlib.sha256(raw).hexdigest() != info["sha"]:
-                return "The download didn't match - GitHub may still be updating. Try again in a few minutes."
-            code = raw.decode("utf-8")
-            if ('APP_VERSION = "%s"' % info["latest"]) not in code:
-                return "The download didn't match - GitHub may still be updating. Try again in a few minutes."
-            r = swap_in(code, "updated to v%s" % info["latest"])
+            bad = download_set(info)
+            if bad:
+                return bad
+            r = swap_set(STAGE_DIR, "updated to v%s" % info["latest"])
             if r == "ok":
                 restart_soon()
             return r
         except Exception as e:
             return "Update failed - nothing was changed. " + upd_error(e)
         finally:
+            shutil.rmtree(STAGE_DIR, ignore_errors=True)
             UPD["busy"] = False
     if d.get("rollback"):
         b = backups()
         if not b:
             return "No earlier version saved on the Pi"
-        with open(b[0], encoding="utf-8") as fh:
-            code = fh.read()
-        r = swap_in(code, "put back to " + os.path.basename(b[0]))
+        shutil.rmtree(STAGE_DIR, ignore_errors=True)
+        if os.path.isdir(b[0]):
+            shutil.copytree(b[0], STAGE_DIR)
+        else:
+            os.makedirs(STAGE_DIR)
+            shutil.copy2(b[0], os.path.join(STAGE_DIR, "officials_app.py"))
+        try:
+            bad = stage_check(STAGE_DIR)
+            if bad:
+                return bad
+            r = swap_set(STAGE_DIR, "put back to " + os.path.basename(b[0]))
+        finally:
+            shutil.rmtree(STAGE_DIR, ignore_errors=True)
         if r == "ok":
-            os.remove(b[0])                         # it's now the live one (this version was saved instead)
+            shutil.rmtree(b[0], ignore_errors=True) if os.path.isdir(b[0]) else os.remove(b[0])   # it's the live one now
             restart_soon()
         return r
     return "not allowed"
@@ -1250,7 +1329,7 @@ def loc_action(d, role):
 
 def update_view():
     b = backups()
-    prev = re.search(r"_v([\d.]+)\.py$", b[0]) if b else None
+    prev = re.search(r"_v([\d.]+?)(?:\.py)?$", b[0]) if b else None
     return {"current": APP_VERSION, "latest": UPD["latest"], "notes": UPD["notes"], "checked": UPD["checked"],
             "msg": UPD["msg"], "newer": bool(UPD["latest"]) and vtuple(UPD["latest"]) > vtuple(APP_VERSION),
             "prev": (prev.group(1) if prev else ("earlier" if b else None))}

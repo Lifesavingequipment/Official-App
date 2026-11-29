@@ -1,9 +1,12 @@
 {
- "app": "1.36.1",
+ "app": "1.37.0",
  "pico": "3.13",
- "sha256": "542877c7444550958c370d9f31520f3adadaab903df7857eb7bedf0bd812e379",
+ "sha256": "1dd18504e44dfbb4df7a4dca8edc8689e454ed03fcfd77d6eea0f167a7a592d8",
+ "files": {
+  "officials_app.py": "1dd18504e44dfbb4df7a4dca8edc8689e454ed03fcfd77d6eea0f167a7a592d8"
+ },
  "pico_sha256": "f2a8d57e6b1e20a408b4ab8e3d201f2180be0891304bf9b35b94dc072102446e",
  "notes": [
-  "Code tidy-up, no change in how anything works: unused variables and an old hidden card removed, one shared row helper for System, file header and messages up to date. Checked clean by two automatic code checkers"
+  "Safer updates: every file of a new version is downloaded into a holding folder and checked before anything changes; Go back restores the whole set. Ready for the app to come as several files (next update)"
  ]
 }

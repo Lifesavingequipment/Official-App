@@ -24,16 +24,26 @@ mkdir -p "$DIR/Old"
 cd "$DIR"
 t=$(date +%s)
 curl -fsSL "${URL}VERSION.json?t=$t" -o VERSION.json.new
-curl -fsSL "${URL}officials_app.py?t=$t" -o officials_app.py.new
-want=$(python3 -c "import json;print(json.load(open('VERSION.json.new'))['sha256'])")
-got=$(sha256sum officials_app.py.new | cut -d' ' -f1)
-if [ "$want" != "$got" ]; then
-    rm -f officials_app.py.new VERSION.json.new
-    echo "The download was damaged - nothing was changed. Check the internet and run this again."
-    exit 1
+# every file of the app (officials_app.py, and web/ from v1.38) into a holding folder, each checked
+rm -rf .install_new && mkdir -p .install_new
+files=$(python3 -c "import json;v=json.load(open('VERSION.json.new'));f=v.get('files') or {'officials_app.py':v['sha256']};print('\n'.join(k+' '+x for k,x in f.items()))")
+while read -r name want; do
+    [ -z "$name" ] && continue
+    case "$name" in officials_app.py|web/*) ;; *) echo "Unexpected file in the update: $name"; exit 1;; esac
+    mkdir -p ".install_new/$(dirname "$name")"
+    curl -fsSL "${URL}${name}?t=$t" -o ".install_new/$name"
+    got=$(sha256sum ".install_new/$name" | cut -d' ' -f1)
+    if [ "$want" != "$got" ]; then
+        rm -rf .install_new VERSION.json.new
+        echo "The download was damaged ($name) - nothing was changed. Check the internet and run this again."
+        exit 1
+    fi
+done <<< "$files"
+if [ -f officials_app.py ]; then
+    keep="Old/set_$(date +%Y%m%d-%H%M%S)_before_install"; mkdir -p "$keep"
+    cp officials_app.py "$keep/"; [ -d web ] && cp -r web "$keep/"
 fi
-[ -f officials_app.py ] && cp officials_app.py "Old/officials_app_$(date +%Y%m%d_%H%M)_before_install.py"
-mv officials_app.py.new officials_app.py
+cp -r .install_new/. . && rm -rf .install_new
 ver=$(python3 -c "import json;print(json.load(open('VERSION.json.new'))['app'])")
 rm -f VERSION.json.new
 curl -fsSL "${URL}main.py?t=$t" -o pico_main.py || true      # spare copy of the timing box program
