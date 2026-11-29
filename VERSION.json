@@ -1,9 +1,13 @@
 {
- "app": "1.34.2",
+ "app": "1.35.0",
  "pico": "3.13",
- "sha256": "792b15caa98ec4a58d8ea1f78e4f9cc45df4136addbda692f938554b08c68da3",
+ "sha256": "cf25d292a6f37400df3262a6e0ee3f698e3db023d5ecb0a8d88fdfa36eca285c",
  "pico_sha256": "77fc68420c545dca0f90c82675ee0af3eee5eca935901d4a26b048cff2d74e05",
  "notes": [
-  "Updates page: the Versions row is gone (it repeated the rows above); the timing box row shows its USB port. With the owner lock on, Unlock only shows when there's an update to install"
+  "Big screens: Full and Basic now share one look and fill a TV \u2013 rows sized so every lane fits, the next heats and recent results still show",
+  "Officials' System tab: same look as the timing desk \u2013 their Ready to race rows, Screens and QR codes, This device",
+  "Pop-ups: same width and buttons everywhere (action first, then Cancel or Close); questions show the details underneath; Power off is one clear question",
+  "Wording: 'Ready to race \u2013 N to fix' everywhere; 'timing box' instead of 'Pico' on screen; owner-lock texts up to date; sentence-case buttons (Recall, Finish race\u2026, Hold to cancel)",
+  "Venue and weather no longer shows the venue twice; the top bar lines up with the page on a laptop; the timing desk PIN isn't owner-locked (hirers set it)"
  ]
 }
