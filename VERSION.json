@@ -1,12 +1,9 @@
 {
- "app": "1.36.0",
+ "app": "1.36.1",
  "pico": "3.13",
- "sha256": "e26542867c2c36727acb238d90fe9bdafa280a9a0fb82222e0bfdcd60b20fb17",
- "pico_sha256": "1a15dcc88fdb7f5613521eae6f22800684a885a3498649746a1b95dea8770860",
+ "sha256": "542877c7444550958c370d9f31520f3adadaab903df7857eb7bedf0bd812e379",
+ "pico_sha256": "f2a8d57e6b1e20a408b4ab8e3d201f2180be0891304bf9b35b94dc072102446e",
  "notes": [
-  "Tidy-up: Windows-only parts removed (the kit is always a Pi) \u2013 firewall check, Allow phones, Thonny and IRB_start.bat instructions",
-  "Wording: 'the Pi' instead of 'this computer' / 'timing computer' everywhere; troubleshooting says how to restart the Pi",
-  "Unused screens, styles and code removed (about 9 KB lighter); README rewritten for the Pi kit",
-  "Timing box program: same v3.13 behaviour \u2013 shorter header (history is in the git log), one unused function removed. No timing box update needed"
+  "Code tidy-up, no change in how anything works: unused variables and an old hidden card removed, one shared row helper for System, file header and messages up to date. Checked clean by two automatic code checkers"
  ]
 }

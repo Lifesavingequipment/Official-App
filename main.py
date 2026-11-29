@@ -756,7 +756,7 @@ def read_batt():
 
 
 def command(line):
-    global adj, legs_set, version, ties, MIN_LEG_US, hits, last_fault_report, estop_fitted, batt_on, batt_adc, BATT_DIVIDER, last_batt, co_on
+    global adj, legs_set, ties, MIN_LEG_US, hits, last_fault_report, batt_on, batt_adc, BATT_DIVIDER, last_batt, co_on
     w = line.strip().lower().split()
     if not w:
         return

@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """
-IRB finish timing - officials' app  v1.2
+IRB finish timing - officials' app (version: APP_VERSION below)
 
-Runs on the Raspberry Pi 5 in the timing kit.
-- Finds the timing box on USB by itself.
-- Shows a simple officials' screen in a web browser:
+Runs on the Raspberry Pi 5 in the timing kit, as the irb-timing service (pi_install.sh sets it up).
+- Talks to the timing box (a Pico running main.py) over USB and finds it by itself.
+- Serves the officials' app to phones, tablets and TVs on the kit's Wi-Fi:
     on the Pi:          http://localhost:8080
-    tablet / phone:     http://timing.local:8080 or the Pi's address (same Wi-Fi; printed at start)
-- Can load the heat draw (crew names and lanes) from a public LiveHeats event.
-- Keeps its own copy of every result and officials' change in the timing_data folder
-  (second copy - the Pico keeps its own rolling copy too).
+    tablet / phone:     http://timing.local:8080 or the Pi's address (printed at start)
+- Loads heats and crews from LiveHeats, keeps every result and change in timing_data/,
+  backs up to a USB stick, emails results and reports, and updates itself from GitHub.
 
-Needs: Python 3.8+ and pyserial   (install once:  pip install pyserial)
-Start:  python officials_app.py
+Needs: Python 3 and pyserial (sudo apt install python3-serial)
+Start: python3 officials_app.py
 """
-
 import json, os, re, sys, threading, time, socket, csv, io, urllib.request, urllib.parse, secrets, shutil, glob, hashlib, base64, zipfile, platform, subprocess
 from collections import deque
 import smtplib
@@ -26,11 +24,10 @@ try:
     import serial
     import serial.tools.list_ports
 except ImportError:
-    print("pyserial is not installed. Run:  pip install pyserial   then start this again.")
-    input("Press Enter to close...")
+    print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.36.0"
+APP_VERSION = "1.36.1"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -1107,7 +1104,7 @@ def loc_tick(force=False):
             LOC["wx"], LOC["wx_msg"], LOC["wx_ok"] = w, "", True
             loc_save()
             cond_log(w)
-        except Exception as e:
+        except Exception:
             LOC["next_wx"] = now + (5 * 60 if LOC.get("wx_ok") else 60)   # after power-up: try every minute until internet is up
             LOC["wx_msg"] = "No internet – showing the last weather" if LOC["wx"] else "No internet for weather yet"
 
@@ -2648,7 +2645,8 @@ def report_flush(final=False, deadline=None, progress=None):
     (5 a day straight away, then one bundle an hour, then only at the end of the day). Stops at the first failure."""
     if not report_ready():
         return 0
-    day, cap, n = mail_day(), mail_cap(), 0
+    mail_day()                                 # a new day starts a new budget
+    cap, n = mail_cap(), 0
     items = outbox_items()
     def step(label, state):
         if progress is not None:
@@ -4406,7 +4404,7 @@ def handle_line(line):
         if not S["batt_on"]:
             S["batt"] = None
         S["estop_fitted"] = bool(d.get("estop_fitted"))
-        S["estop_req"] = bool(d.get("estop_req"))       # v3.12: always on, required to race
+        S["estop_req"] = bool(d.get("estop_req"))       # timing box v3.12+: the E-stop is required to race
         if not S["estop_cmd"]:
             S["estop"] = False
         if d.get("clock") and ser:
@@ -6311,7 +6309,7 @@ async function keepAwake(){
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"&&!wake) keepAwake(); });
 document.addEventListener("pointerdown",()=>{ if(!wake) keepAwake(); },{once:true});
 keepAwake();
-let st=null, linkDown=false, tab="race", sel=null, hist=[], histAt=0;
+let st=null, linkDown=false, tab="race", hist=[], histAt=0;
 // phones that opened the link inside Messenger/Facebook/Instagram etc. often lose the connection: offer the real browser
 function inAppBrowser(){ const ua=navigator.userAgent||""; return /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|Line\/|Snapchat|TikTok|musical_ly|; wv\)/.test(ua); }
 function copyLink(){ const i=document.createElement("input"); i.value=location.href; document.body.appendChild(i); i.select(); let ok=false;
@@ -6540,7 +6538,7 @@ function renderBasicRace(){
 }
 function renderBasicBoard(){
   if(!st||linkDown||!st.connected){ $("race").innerHTML=banner(); return; }
-  const phone=innerWidth<700, n=bNow(false), b=st.brand||{};
+  const phone=innerWidth<700, n=bNow(false);
   slideRender(".bxtv > .bxo .bxr[data-lane]","btv",()=>{ $("race").innerHTML=`<div class="bx bxtv ${phone?"ph":""} ${st.strip&&stripHtml()?"hasstrip":""}">${brandBar()}${n.head}${n.body}${bPrevLine(st.prev,phone)}${stripHtml()}
     ${st.role==="viewer"&&!st.local?`<div class="bxoff"><a href="#" onclick="openRequest();return false">Officials</a></div>`:""}</div>`; });
 }
@@ -7182,7 +7180,7 @@ function renderResults(){
   $("results").innerHTML=`<div class="cols"><div>${h}</div><div>${right}</div></div>`;
   if(can) document.querySelectorAll("#results tr.tap").forEach(tr=>tr.onclick=()=>openSheet(+tr.dataset.lane));
 }
-function openSheet(l){ sel=l; const n=st.lanes.length; const row=st.results.rows.find(x=>x.lane===l);
+function openSheet(l){ const n=st.lanes.length; const row=st.results.rows.find(x=>x.lane===l);
   const ch=st.results.changes[String(l)];
   const cn=crewOf(st.results.heat,l);
   const vt=(row&&row.presses_us.length?`<p class="vid">Presses: ${row.presses_us.map((x,i)=>"#"+(i+1)+" "+ft(x)).join(" · ")}</p>`:"")+
@@ -7233,7 +7231,7 @@ let undoT=null;
 function showUndo(text,back,fn){ const u=$("undo"); $("undotxt").textContent=text; u.classList.add("on");
   $("undobtn").onclick=()=>{ u.classList.remove("on"); if(fn) fn(); else cmd(back); };
   clearTimeout(undoT); undoT=setTimeout(()=>u.classList.remove("on"),7000); }
-function closeSheet(){ sel=null; inetOpen=false; inetPick=null; $("sheet").classList.remove("on"); }
+function closeSheet(){ inetOpen=false; inetPick=null; $("sheet").classList.remove("on"); }
 let yesFn=null;
 function askYes(q,fn,yes,red){ yesFn=fn;
   const m=String(q).match(/^([^?]{1,120}\?)\s+([\s\S]+)$/), t=m?m[1]:q, more=m?m[2]:"";   // the question as the title, the details underneath
@@ -7241,9 +7239,9 @@ function askYes(q,fn,yes,red){ yesFn=fn;
   $("sheet").classList.add("on"); $("yesgo").onclick=()=>{ const f=yesFn; yesFn=null; closeSheet(); if(f) f(); }; }
 
 // ---------- Program: the running order of heats for the day ----------
-let prog=null, progAt=0, progVer=-1, progSeen="", addDiv=null, altDiv="", picked=[];
+let prog=null, progAt=0, progSeen="", addDiv=null, altDiv="", picked=[];
 function progState(){ return st?JSON.stringify([st.program&&st.program.ver,st.heat&&st.heat.heat_id,st.state,Object.keys(st.raced||{}).length]):""; }
-async function loadProg(){ try{ const k=progState(); prog=await (await fetch("/api/program")).json(); progAt=Date.now(); progVer=prog.ver; progSeen=k; }catch(e){} }
+async function loadProg(){ try{ const k=progState(); prog=await (await fetch("/api/program")).json(); progAt=Date.now(); progSeen=k; }catch(e){} }
 function hl(x){ return `${x.div} · ${x.round} · Heat ${x.no}`; }
 function hhmm(iso){ try{ const d=new Date(iso); return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }catch(e){ return ""; } }
 async function progDo(data,msg){
@@ -7709,7 +7707,7 @@ async function loadTeam(){ try{ if(!tmClubs.length) tmClubs=await (await fetch("
 let tmView="club";
 // ---------- patients called to marshalling: alert the team manager while their team page is open ----------
 // (offline Wi-Fi can't send real phone notifications - the page has to be open; it beeps, vibrates and flashes)
-let tmSeen=new Set(), tmAudio=null, tmAwake=null, tmFlash=0;
+let tmSeen=new Set(), tmAudio=null, tmAwake=null, tmFlash=0;   // tmAwake keeps the screen wake lock
 function tmAlertsOn(){
   try{ tmAudio=tmAudio||new (window.AudioContext||window.webkitAudioContext)(); tmAudio.resume(); }catch(e){}
   try{ if(navigator.wakeLock) navigator.wakeLock.request("screen").then(w=>{tmAwake=w}).catch(()=>{}); }catch(e){}
@@ -7810,8 +7808,7 @@ async function entered(race,undo){
   if(!undo) showUndo(`Race ${race} ticked off as entered in LiveHeats`+(queue.length?` – next: Race ${(queue[Math.min(entIdx,queue.length-1)]||{}).race}`:" – all done ✓"), null, ()=>entered(race,true));
 }
 // catching up: confirm and tick off in one tap (the admin/timing desk has just checked the places)
-let entIdx=0, entBy=(()=>{ try{ return localStorage.getItem("irb_entby")||"place"; }catch(e){ return "place"; } })();
-const ORD=n=>n+(n%100>=11&&n%100<=13?"th":["th","st","nd","rd"][n%10]||"th");
+let entIdx=0;
 // ---------- Results: every finished race goes Finished -> Confirmed -> In LiveHeats, in one list ----------
 let rView=null, rDoneOpen=false, rBy=(()=>{ try{ return localStorage.getItem("irb_entby")||"place"; }catch(e){ return "place"; } })();
 let rFilter=(()=>{ try{ return localStorage.getItem("irb_rfilter")||"all"; }catch(e){ return "all"; } })();
@@ -8496,6 +8493,7 @@ function printGuides(){ let p=$("printcard"); if(!p){ p=document.createElement("
   try{ window.print(); }catch(e){ toast("Printing isn't available here"); } }
 // ================= System tab: Ready to race · Screens and QR codes · Event · Kit owner =================
 let sysPage=null, sysQ="", sysPages={};
+// used by the automatic tests to jump to the folder that holds a setting
 function sysFind(n){ for(const [id,p] of Object.entries(sysPages||{})) if(p.h&&p.h.includes('class="sn">'+n)){ sysGo(id); return id; } return null; }   // open the page that holds a setting
 function sysGo(p){ sysPage=p; sysQ=""; lastKey=""; render(); try{ window.scrollTo(0,0); }catch(e){} }
 // anything wrong anywhere on the kit shows in Ready to race, with the button to fix it. soft = worth knowing, not a problem
@@ -8525,6 +8523,8 @@ function readyCard(master,test){
   if(!master&&st.role!=="starter") h+=`<p class="mute" style="margin:8px 0 0;font-size:14px">The timing desk looks after these.</p>`;
   return h+`</div>`; }
 function appBase(){ return (((st.join||{}).url)||location.origin).replace(/#.*$/,"").replace(/\/+$/,""); }
+// one System row: name, status, buttons – the same look in every folder
+function sysRow(name,status,btns,cls){ return `<div class="srow ${cls||""}"><div class="sn">${name}</div><div class="ss">${status}</div><div class="sb">${btns||""}</div></div>`; }
 // Screens and QR codes: the same rows in the desk's folder and on officials' phones (who don't print the guides)
 function screensRows(row,master){ let h="";
   const qb=appBase(), qo=(hh,t)=>`<button class="btn" onclick="qrSheet('${qb}/${hh}','${t}')">QR</button><a class="btn" href="/${hh}" target="_blank" style="text-decoration:none">Open</a>`;
@@ -8656,21 +8656,12 @@ function renderSystem(){
   if(sysView&&sysView!=="today"){ if(sysView!=="setup") sysPage=sysView; sysView="today"; }   // a link straight to a folder
   if(!master) sysPage=null;
   const qf=document.activeElement&&document.activeElement.id==="sysq"?document.activeElement.selectionStart:null;
-  const items=st.lanes.map(l=>"Lane "+l).concat(["SET","GO"]);
-  // timing box: connection + wiring in one card; the full table only when something's wrong
-  const box=`<div class="card"><h2>Timing box</h2>${st.connected?`<p class="ok" style="margin:0">Connected</p>
-      ${st.faults.length?`<table style="margin-top:6px">${items.map(i=>`<tr><td>${i}</td><td class="${st.faults.includes(i)?"bad":"ok"}">${st.faults.includes(i)?"FAULT – open circuit or held":"OK"}</td></tr>`).join("")}</table>`
-        :`<p class="mute" style="margin:4px 0 0">Wiring OK: ${items.join(", ")}${st.state==="RACING"?" (checked again after the race)":""}. FINISH is checked by the button test.</p>`}`
-      :`<p class="bad" style="margin:0">Not connected – plug the timing box's USB cable into the Pi.</p>`}</div>`;
   const test=st.connected&&st.has_test&&(master||st.role==="starter")?testCard():"";
-  const batt=healthCard();
-  const racing=st.state==="ARMED"||st.state==="RACING";
   let G={};
   if(master){
       const a=st.access||{net:{ssid:"",pass:"",addr:""},auto_url:"",master_pin:"",regulars:[]};
       const racing=st.state==="ARMED"||st.state==="RACING";
-      const row=(name,status,btns,cls)=>`<div class="srow ${cls||""}"><div class="sn">${name}</div><div class="ss">${status}</div><div class="sb">${btns||""}</div></div>`;
-      let L="";
+      const row=sysRow;
       G={event:"",race:"",box:"",venue:"",people:"",screens:"",upd:"",net:"",results:"",email:"",power:"",owner:""};
       const ownLocked=!!(st.owner&&st.owner.set&&!st.owner.open);
       if(master&&st.update&&ownLocked){ const u=st.update;
@@ -8763,7 +8754,7 @@ function renderSystem(){
         G.screens+=screensRows(row,true);
       }
   }
-  const u=st.update||{}, pu=st.pico_upd||{}, w=st.wifi||{}, L=st.loc, ol=!!(st.owner&&st.owner.set&&!st.owner.open);
+  const u=st.update||{}, pu=st.pico_upd||{}, w=st.wifi||{}, L=st.loc;
   // the pages: Event ones change per carnival, Kit owner ones are set once
   const ev=L&&!isBasic()?wxCard(true)+locRows(master):"";
   const P={
@@ -8786,7 +8777,7 @@ function renderSystem(){
   const ready=readyCard(master,st.test?test:"");
   let rest="";
   if(master) rest+=folderList(P,"event","Event day")+folderList(P,"kit","Kit owner"+(st.owner&&st.owner.set?(st.owner.open?" · unlocked":" · locked"):""));
-  else { const row=(name,status,btns,cls)=>`<div class="srow ${cls||""}"><div class="sn">${name}</div><div class="ss">${status}</div><div class="sb">${btns||""}</div></div>`;
+  else { const row=sysRow;
     rest+=`<div class="card"><h2>Screens and QR codes</h2><div class="slist">${screensRows(row,false)}</div></div>`
       +(st.role==="admin"?clubCard()+(L&&!isBasic()?`<div class="card"><h2>Venue and weather</h2>${wxCard().replace(/^<div class="card wxc">/,'<div class="wxc">')}</div>`:""):"")+pinCard(); }
   const pg=master&&sysPage&&P[sysPage]&&P[sysPage].h?P[sysPage]:null;
