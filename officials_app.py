@@ -2,11 +2,11 @@
 """
 IRB finish timing - officials' app  v1.2
 
-Runs on the laptop now and on the Raspberry Pi 5 later (same file, no edits).
-- Finds the Pico on USB by itself (close Thonny first - only one program can use the Pico).
+Runs on the Raspberry Pi 5 in the timing kit.
+- Finds the timing box on USB by itself.
 - Shows a simple officials' screen in a web browser:
-    this computer:      http://localhost:8080
-    tablet / phone:     http://<this computer's address>:8080  (same Wi-Fi; address printed at start)
+    on the Pi:          http://localhost:8080
+    tablet / phone:     http://timing.local:8080 or the Pi's address (same Wi-Fi; printed at start)
 - Can load the heat draw (crew names and lanes) from a public LiveHeats event.
 - Keeps its own copy of every result and officials' change in the timing_data folder
   (second copy - the Pico keeps its own rolling copy too).
@@ -30,9 +30,9 @@ except ImportError:
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "1.35.0"
+APP_VERSION = "1.36.0"
 HTTP_PORT = 8080
-PICO_PORT = None          # None = find the Pico automatically. Or e.g. "COM10" / "/dev/ttyACM0"
+PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -79,8 +79,6 @@ DEFAULT_KIT = ("Timing Pi and its 5 V power supply\nTiming box with USB cable\nL
                "FINISH button and cable\nBattery and charger\nWi-Fi router and power\nTV or screen cable (optional)\n"
                "Printed join cards and role guides\nUSB stick with an IRB_backup folder")
 KIT = {"text": DEFAULT_KIT}
-FIREWALL = {"state": None, "busy": False}    # Windows only: is the rule that lets phones in there?
-FW_RULE = "IRB_timing_app"
 
 lock = threading.Lock()
 S = {
@@ -101,7 +99,7 @@ S = {
     "estop_at": None, "estop_stopped": None,
 }
 last_rx = 0.0             # when the Pico last sent anything
-# Access levels. The timing computer itself is always Master. An official's phone asks for access
+# Access levels. The Pi's own screen is always Master. An official's phone asks for access
 # with their name, shows a 3-digit code, and the Master approves it with a level. Everything ends
 # when the Master closes the event (or overnight). Team Manager and Results screen need nothing.
 ROLES = ("master", "admin", "starter", "marshal")
@@ -232,7 +230,7 @@ def today():
 
 
 def can_claim():
-    # a Pi in its box with no timing desk PIN yet: the first phone sets one (a laptop has its own screen)
+    # a Pi in its box with no timing desk PIN yet: the first phone sets one
     return not PINS["master"] and IS_LINUX
 
 
@@ -552,7 +550,7 @@ def upd_error(e):
     if code == 404:
         return ("Updates not found - check the updates key can read the repository." if UPD_KEY["v"] else
                 "Updates not found - if the repository is private, the owner adds an updates key under System › Kit owner › Updates.")
-    return "Couldn't check for updates - is this computer on the internet? (%s)" % str(e)[:80]
+    return "Couldn't check for updates - is the Pi on the internet? (%s)" % str(e)[:80]
 
 
 def key_action(d):
@@ -614,7 +612,7 @@ def restart_soon():
         STOPPING.set()                             # the Pico link closes its own port...
         PORT_FREE.wait(4)                          # ...and we wait for that (at most 4 s)
         time.sleep(0.5)
-        if os.environ.get("IRB_LAUNCHER"):          # IRB_start.bat / the Pi service start us again
+        if os.environ.get("IRB_LAUNCHER"):          # the Pi service starts us again
             os._exit(3)
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
     threading.Thread(target=go, daemon=True).start()
@@ -655,7 +653,7 @@ def update_action(d):
     if d.get("rollback"):
         b = backups()
         if not b:
-            return "No earlier version saved on this computer"
+            return "No earlier version saved on the Pi"
         with open(b[0], encoding="utf-8") as fh:
             code = fh.read()
         r = swap_in(code, "put back to " + os.path.basename(b[0]))
@@ -1261,7 +1259,7 @@ def update_view():
             "prev": (prev.group(1) if prev else ("earlier" if b else None))}
 
 
-# ---------------- hire kits: owner lock, branding, events, Windows firewall, packs ----------------
+# ---------------- hire kits: owner lock, branding, events, packs ----------------
 OWNER_MSG = "Locked by the owner – unlock with the owner PIN (System › Kit owner › Owner and hire)"
 
 
@@ -1324,48 +1322,6 @@ def brand_action(d):
 
 
 
-
-
-NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-
-
-def firewall_check():
-    # Windows only: is there a rule letting phones reach this app? (None = not Windows / can't tell)
-    if os.name != "nt":
-        return None
-    try:
-        for name in (FW_RULE, "IRB timing app"):
-            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=" + name],
-                               capture_output=True, timeout=10, creationflags=NO_WINDOW)
-            if r.returncode == 0:
-                FIREWALL["state"] = True
-                return True
-        FIREWALL["state"] = False
-    except Exception:
-        FIREWALL["state"] = None
-    return FIREWALL["state"]
-
-
-def firewall_allow():
-    # asks Windows (a Yes/No prompt on this computer) to add the rule; runs in the background
-    if os.name != "nt":
-        return "Only needed on Windows"
-    if FIREWALL["busy"]:
-        return "Already asking – answer Yes on the Windows prompt"
-    def go():
-        FIREWALL["busy"] = True
-        try:
-            ps = ("Start-Process -FilePath netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "
-                  "'advfirewall firewall add rule name=%s dir=in action=allow protocol=TCP localport=%d'" % (FW_RULE, HTTP_PORT))
-            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-                           capture_output=True, timeout=180, creationflags=NO_WINDOW)
-        except Exception as e:
-            note("Couldn't add the firewall rule: %s" % str(e)[:80])
-        finally:
-            firewall_check()
-            FIREWALL["busy"] = False
-    threading.Thread(target=go, daemon=True).start()
-    return "ok"
 
 
 # ---------------- Raspberry Pi: home Wi-Fi / timing hotspot switch, safe power off ----------------
@@ -1624,7 +1580,7 @@ def clock_set(ms):
             subprocess.run(as_root(["date", "-s", "@%d" % sec]), capture_output=True, timeout=10, check=True)
             subprocess.run(as_root(["hwclock", "--systohc"]), capture_output=True, timeout=10)   # save to the RTC (if fitted)
         else:
-            return "Set the clock on this computer in its own settings"
+            return "Set the Pi's clock in its own settings"
     except (OSError, subprocess.SubprocessError):
         return "Couldn't set the Pi's clock"
     with lock:
@@ -1768,7 +1724,7 @@ def wifi_refresh():
 
 def hotspot_action(d):
     if not WIFI["on"] or not WIFI["hotspot"]:
-        return "No timing hotspot on this computer"
+        return "No timing hotspot on the Pi"
     if not owner_ok():
         return OWNER_MSG
     if racing_now():
@@ -2261,7 +2217,7 @@ def diagnostics():
                 "App: v%s   Pico program: v%s   Python %s   %s" % (APP_VERSION, S["fw"], platform.python_version(), platform.platform()),
                 "Pico: %s on %s   state %s   race %s   lanes %s   faults %s" % ("connected" if S["connected"] else "NOT connected", S["port"],
                                                                               S["state"], S["race"], S["lanes"], S["faults"]),
-                "Battery: %s V   Firewall rule: %s   App address: %s" % (S["batt"], FIREWALL["state"], app_url()),
+                "Battery: %s V   App address: %s" % (S["batt"], app_url()),
                 "Update: %s" % json.dumps(update_view()), "Officials: %d   Requests: %d" % (len(officials), len(requests_)),
                 power_summary(),
                 "", "Recent messages:"] + ["  ".join(str(x) for x in (m if isinstance(m, (list, tuple)) else [m])) for m in list(messages)]
@@ -3314,7 +3270,7 @@ def load_draw(link):
             reply = fetch(q)
         except Exception as e:
             if k == 0:
-                return "Couldn't reach LiveHeats - is this computer on the internet? (%s)" % e
+                return "Couldn't reach LiveHeats - is the Pi on the internet? (%s)" % e
             continue
         ev = (reply.get("data") or {}).get("event")
         if ev:
@@ -4257,13 +4213,6 @@ def load_history():
 
 def backup_targets():
     # only sticks that have a folder called IRB_backup at the top (so nothing else is touched)
-    if os.name == "nt":
-        found = []
-        for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
-            p = letter + ":\\IRB_backup"
-            if os.path.isdir(p):
-                found.append(p)
-        return found
     return [p for pat in ("/media/*/IRB_backup", "/media/*/*/IRB_backup", "/mnt/*/IRB_backup")
             for p in glob.glob(pat) if os.path.isdir(p)]
 
@@ -4712,7 +4661,7 @@ def serial_loop_once():
                 note("Timing box unplugged or reset - reconnecting...")
                 told = "lost"
             elif "Access is denied" in msg or "busy" in msg.lower() or "PermissionError" in msg:
-                # Windows also says this for a moment while a Pico is being plugged in
+                # also said for a moment while the timing box is being plugged in
                 busy_since = busy_since or time.time()
                 if told not in ("busy", "lost", "stuck"):
                     note("Timing box port is in use by another program.")
@@ -4724,7 +4673,7 @@ def serial_loop_once():
                 note("Can't open the timing box port: %s" % msg)
                 told = "other"
         finally:
-            # Windows keeps a port locked until it is closed, so always let go of it.
+            # a port stays locked until it is closed, so always let go of it.
             if s is not None:
                 with lock:
                     if ser is s:
@@ -4836,12 +4785,6 @@ def co_review(d):
     d.pop("co_event", None)
     d.pop("co_legs", None)
     return d
-
-
-def co_name_word(txt):
-    t = str(txt or "").lower()
-    return ("IRB Relay" if re.search(r"relay|taplin", t) else "Teams Rescue" if "team" in t else "Mass Rescue" if "mass" in t
-            else "single" if re.search(r"tube|rescue|assembly", t) else "")
 
 
 def pico_minleg():
@@ -4974,7 +4917,6 @@ def snapshot(role="master", local=True, tok=None):
             d["setup_done"] = SETUP["done"]
             d["owner"] = {"set": bool(OWNER["pin"]), "open": bool(OWNER["pin"]) and owner_ok(),
                           "mins": max(0, int((OWNER["open_until"] - time.time()) // 60) + 1) if OWNER["pin"] and owner_ok() else 0}
-            d["firewall"] = {"state": FIREWALL["state"], "busy": FIREWALL["busy"]}
             d["kit"] = KIT["text"]
             d["upd_key"] = bool(UPD_KEY["v"])
             mail_day()
@@ -5064,7 +5006,7 @@ class H(BaseHTTPRequestHandler):
         return m.group(1) if m else None
 
     def role(self):
-        # the timing computer itself is Master; phones by the level the Master approved them for
+        # the Pi's own screen is Master; phones by the level the Master approved them for
         if self.is_local():
             return "master"
         with lock:
@@ -5265,10 +5207,6 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/updkey"):
             r = key_action(data) if self.role() == "master" else "Only the timing desk can do that"
-            self.send(200, json.dumps({"result": r}))
-            return
-        if self.path.startswith("/api/firewall"):
-            r = firewall_allow() if self.role() == "master" else "Only the timing desk can do that"
             self.send(200, json.dumps({"result": r}))
             return
         if self.path.startswith("/api/diagnostics"):      # problem report onto the backup stick
@@ -5584,7 +5522,7 @@ touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callou
 .close{display:inline-block;margin-top:4px;padding:3px 9px;border-radius:99px;font:700 13px var(--f);background:var(--red);color:#fff}
 .gap{font:700 15px var(--fn);color:var(--mute)}
 .ev small{display:block;font-weight:600;font-size:14px}
-@media (min-width:900px){}
+
 .start{display:flex;gap:10px;margin-top:14px}
 .cosw{display:flex;align-items:center;gap:10px;justify-content:space-between;background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 12px;margin-top:10px}
 .cosw small{display:block;color:var(--mute);font-weight:500;font-size:13px}.cosw.on{border:2px solid #e2a63a;background:#fff8e8}
@@ -5593,7 +5531,6 @@ touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callou
 .start .btn{flex:1;font-size:26px;padding:26px 12px;min-height:84px}
 .btn.amber{background:var(--amber);border-color:var(--amber);color:#fff}.btn.green{background:var(--green);border-color:var(--green);color:#fff}
 .btn.sm{min-height:40px;padding:8px 14px;font-size:15px}
-.nrev{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e6e8ec}.nrev.col{display:block}
 .confirm{border:3px solid var(--red)}
 td.ed{text-align:right;width:1%}
 .sheet{max-height:85vh;overflow:auto}
@@ -5619,8 +5556,7 @@ td .tag{margin-top:4px}
 @media (max-width:899px){.wideonly{display:none}}
 /* tablet landscape: leg splits move into Edit so all crews fit one screen */
 @media (min-width:900px) and (max-width:1199px){#results td.tm .split{display:none}}
-@media (min-width:900px){.sysgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px;align-items:start;align-content:start}
- .sysgrid .card{margin:0}.sysnav{max-width:420px}}
+
 .heatbtns{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin:6px 0 12px}
 select,input[type=text],input[type=password]{font:500 17px var(--f);padding:12px;border-radius:10px;border:2px solid var(--line);
 background:var(--card);color:var(--ink);width:100%}
@@ -5673,17 +5609,6 @@ background:var(--card);color:var(--ink);width:100%}
 background:var(--ink);color:var(--bg);border-radius:12px;padding:8px 8px 8px 16px;display:none;align-items:center;gap:12px;
 box-shadow:0 6px 24px rgba(0,0,0,.3);max-width:calc(100vw - 32px)}
 .undo.on{display:flex}.undo .btn{background:#fff;color:var(--ink);border-color:#fff;min-height:40px;padding:8px 14px}
-.qrow{border-bottom:2px solid var(--line);padding:10px 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.qrow .places{font-size:15px;color:var(--mute);margin-top:2px}
-.entnav{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;margin-bottom:6px}
-.enthd{border-left:6px solid var(--blue);padding:4px 0 4px 10px;margin:4px 0}
-.entdiv{font:800 21px/1.2 var(--f)}.entrnd{font:800 19px var(--f);color:var(--blue)}
-.entt{margin-top:4px}
-.entt .er{display:grid;grid-template-columns:64px 62px minmax(0,1fr);gap:8px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--soft)}
-.entt .ep{font:900 21px var(--f);white-space:nowrap}.entt .el{color:var(--mute);font-weight:700;font-size:15px;white-space:nowrap}
-.entt .ec{font:700 18px/1.25 var(--f);overflow-wrap:anywhere;min-width:0}.entt .ec small{display:block;color:var(--mute);font:600 14px var(--fn)}
-.entt .er.out .ep{color:var(--red);font-size:15px;white-space:normal;line-height:1.1}.entt .er.out .ec{color:var(--mute)}
-.entbtn{flex:1 1 220px;font-size:19px;padding:14px}
 .badge{display:inline-block;min-width:20px;padding:0 6px;border-radius:99px;background:var(--amber);color:#fff;font-size:12px;line-height:20px;margin-left:4px}
 .tests{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;margin:8px 0}
 .tests div{white-space:nowrap;border:2px solid var(--line);border-radius:10px;padding:8px 10px;font-weight:700}
@@ -5729,35 +5654,22 @@ body.board header,body.board #nextbar,body.board #racewarn{display:none}
 .rdyh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}.rdyh h2{margin:0}
 .rpill{background:#fdf3d8;color:#8a5300;border-radius:99px;padding:3px 12px;font-weight:800;font-size:14px;white-space:nowrap}.rpill.ok{background:#e3f6ea;color:var(--green)}
 .card.rdy.todo{border:2px solid #e2a63a}
-.rdyline{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
-.rdyline .mute{margin-left:auto;font-size:14px}.rdyline .tick{color:var(--green);font-weight:900}
-.scrow{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.card h2+.scrow{border-top:0}
-.sci{width:24px;text-align:center;color:var(--mute);font-size:18px}.scn{flex:1;font-weight:700}.scb{display:flex;gap:6px}
 .erow{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;border-top:1px solid var(--line);padding:11px 0;font:inherit;color:inherit;text-align:left;cursor:pointer;min-height:48px}
 .card h2+.erow,.slist>.erow:first-child{border-top:0}.erow .en{font-weight:700;flex:0 1 auto}.erow .en small{display:block;font-weight:500;color:var(--mute);font-size:13px}
 .erow .ev{margin-left:auto;color:var(--mute);font-size:14px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%}.erow .ev.bad{color:var(--red)}
-.erow .cv,.rdyline .cv{color:var(--mute);font-size:20px}.erow.nob{cursor:default}.erow.nob .ev{max-width:none;flex:0 0 auto}.erow.nob .btn{flex:0 0 auto}
-.khead{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
-.khead small{display:block;color:var(--mute);font-size:13px;font-weight:500}.kic{font-size:18px;color:var(--mute);width:20px}.kcard .erow:first-of-type{margin-top:8px}
+.erow .cv{color:var(--mute);font-size:20px}.erow.nob{cursor:default}.erow.nob .ev{max-width:none;flex:0 0 auto}.erow.nob .btn{flex:0 0 auto}
 .shd{color:var(--mute);font-size:14px;margin:4px 2px 6px}.ftag{font-size:11px;background:#eef0f3;color:var(--mute);border-radius:99px;padding:2px 8px;margin-right:8px;font-weight:700}
 .fix.about{margin-top:10px}#hlpq{width:100%;font-size:17px;padding:10px 14px;border:1px solid var(--line);border-radius:99px;margin:4px 0 8px;box-sizing:border-box}
-.sysnav{display:flex;gap:8px;margin-bottom:10px}.sysnav .btn{flex:1;padding:8px 12px}
-.sysnav.quiet{align-items:center;justify-content:space-between;max-width:none}.sysnav.quiet .btn{flex:0 0 auto;white-space:nowrap;padding:6px 18px}.sysnav.quiet>.mute{font-weight:700;font-size:18px;color:var(--ink,#111)}
-.syscols>div>.card:first-child{margin-top:0}
-@media (min-width:900px){.syscols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
-  .syscols>div{display:grid;gap:12px;align-content:start}.syscols .card{margin:0}}
+
 .slist{max-width:1100px;margin:0 auto;padding:4px 16px}
 .srow{display:grid;grid-template-columns:190px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:5px 0;min-height:44px;border-bottom:1px solid var(--soft)}
-.slist>.srow:last-child,.sadv>.srow:last-child{border-bottom:0}
+.slist>.srow:last-child{border-bottom:0}
 .srow .sn{font-weight:800}.srow .ss{min-width:0;overflow-wrap:anywhere}.srow .sb{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .srow .sb .btn{padding:5px 12px;min-height:36px;font-size:15px}.srow.hi{background:#e3edf9;margin:0 -16px;padding:8px 16px}
 .srow .sin{display:flex;gap:8px;flex-wrap:wrap}.srow .sin input{flex:1 1 150px;padding:5px 10px;min-height:36px}
 .snotes{margin:4px 0 0;padding-left:18px;font-size:14px}.okb{color:var(--blue)}
-.sadv{border-top:2px solid var(--line);margin-top:2px;padding-left:12px;background:#f7f9fb;margin:0 -16px;padding:0 16px}
 .rchip{display:inline-flex;gap:6px;align-items:center;margin:2px 6px 2px 0}
 @media (max-width:700px){.srow{grid-template-columns:1fr auto}.srow .ss{grid-column:1/-1;grid-row:2}}
-.advh{all:unset;display:flex;justify-content:space-between;align-items:center;width:100%;cursor:pointer}.advh span{color:var(--blue);font-weight:700}
-.advs{border-top:1px solid var(--soft);padding:10px 0 4px;margin-top:8px}
 .chk1{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--soft)}
 .chk1 .mk{flex:0 0 30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font:900 16px var(--f);color:#fff;background:var(--amber)}
 .chk1.ok .mk{background:var(--green)}.chk1.opt .mk{background:#8e9cab}.chk1.ok.opt .mk{background:var(--green)}
@@ -5768,7 +5680,6 @@ body.board header,body.board #nextbar,body.board #racewarn{display:none}
 .frow:first-of-type{border-top:0}.fic{flex:0 0 28px;height:28px;border-radius:8px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--mute)}
 .fn{flex:1;min-width:0;font-weight:700}.fn small{display:block;font-weight:500;color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ready{background:var(--green);color:#fff;border-radius:12px;padding:12px 14px;font:800 20px var(--f);margin-top:10px;text-align:center}
-.notready{background:#fff4d6;border:2px solid var(--amber);border-radius:12px;padding:10px 14px;font-weight:700;margin-top:10px}
 .morew{align-self:flex-start}
 .helpl{margin:0;padding-left:20px}.helpl li{margin:8px 0}
 .home{max-width:560px;margin:0 auto;display:grid;gap:14px;padding-top:4vh}
@@ -5792,12 +5703,7 @@ body.board header,body.board #nextbar,body.board #racewarn{display:none}
 .mb{--u:min(1vh,.62vw);display:grid;gap:calc(1.4*var(--u))}
 .mb .mbtop{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-weight:800;font-size:clamp(16px,calc(2.4*var(--u)),26px)}
 .mb .mbclock{font:900 clamp(22px,calc(4*var(--u)),44px) var(--fn)}
-.mb .mbstart{background:var(--idle);color:#fff;border-radius:12px;padding:calc(.6*var(--u)) 1.2vw;font-size:clamp(15px,calc(2.4*var(--u)),26px);font-weight:700}
-.mb .mbmain{display:grid;grid-template-columns:3fr 2fr;gap:calc(1.4*var(--u)) 1.4vw;align-items:start}
-@media (max-width:900px){.mb .mbmain{grid-template-columns:1fr}}
-.mb .mbnow{background:#fff;border:4px solid var(--amber);border-radius:16px;padding:calc(1.4*var(--u)) 1.2vw}
-.mb .mbtag{display:inline-block;background:var(--amber);color:#fff;font:900 clamp(18px,calc(3*var(--u)),34px) var(--f);border-radius:10px;padding:calc(.3*var(--u)) 1vw;letter-spacing:1px}
-.mb .mbh{font:800 clamp(20px,calc(3.6*var(--u)),42px)/1.15 var(--f);margin:calc(.6*var(--u)) 0}
+
 .mb .mbm{color:var(--mute);font-weight:700;font-size:clamp(14px,calc(2.2*var(--u)),24px)}
 .mb .mbl{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:calc(.4*var(--u)) 1vw;margin-top:calc(1*var(--u))}
 .mb .mbl .ml>b{font:900 clamp(20px,calc(3.8*var(--u)),44px) var(--f);width:1.6em;height:1.6em;border-radius:50%;background:var(--idle);color:#fff;display:flex;align-items:center;justify-content:center;font-size:clamp(16px,calc(2.8*var(--u)),32px)}
@@ -5805,13 +5711,6 @@ body.board header,body.board #nextbar,body.board #racewarn{display:none}
 .mb .mbl .ml>i{font:800 normal clamp(13px,calc(2.2*var(--u)),24px) var(--f);border-radius:99px;padding:calc(.3*var(--u)) .8vw;white-space:nowrap;text-align:center}
 .mb .st-in{background:var(--green);color:#fff}.mb .st-out{background:var(--red);color:#fff}.mb .st-wait{background:#fff4d6;color:var(--amber);border:2px solid var(--amber)}
 .mb .scr>span{text-decoration:line-through;color:#6b2226}
-.mb .mbside{display:grid;gap:calc(1.4*var(--u))}
-.mb .mbcard{background:#fff;border:2px solid var(--line);border-radius:14px;padding:calc(1.2*var(--u)) 1vw}
-.mb .mbcard .mbl .ml>span{font-size:clamp(14px,calc(2.2*var(--u)),24px)}.mb .mbcard .mbl .ml>b{font-size:clamp(13px,calc(1.9*var(--u)),22px)}.mb .mbcard .mbl .ml>i{font-size:clamp(11px,calc(1.6*var(--u)),18px)}
-.mb .mbs{display:grid;grid-template-columns:1fr 1fr;gap:calc(.3*var(--u)) 1vw;margin-top:calc(.8*var(--u))}
-.mb .mbs>div{display:flex;gap:.5vw;align-items:baseline;font:600 clamp(13px,calc(2*var(--u)),22px)/1.2 var(--f);min-width:0}
-.mb .mbs b{flex:0 0 1.5em;text-align:right;color:var(--mute)}.mb .mbs span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mb .mbs i{font-style:normal;font-weight:900}.mb .mbs .present i{color:var(--green)}.mb .mbs .scratched span{text-decoration:line-through;color:#6b2226}.mb .mbs .scratched i{color:var(--red)}
 .bqr.inl{position:static;justify-content:center;align-self:start}
 .mb .mbgrid{display:grid;grid-template-columns:1fr auto;gap:calc(1.4*var(--u)) 1.4vw;align-items:start}
 @media (max-width:1000px){.mb .mbgrid{grid-template-columns:1fr}.mb .mbaside{display:none}}
@@ -5868,13 +5767,8 @@ body.board header,body.board #nextbar,body.board #racewarn{display:none}
 .mscr{flex:0 0 auto;align-self:center;width:50px;height:48px;border:1.5px solid var(--line);border-radius:10px;background:#fff;color:var(--mute);font:800 17px/1 var(--f);cursor:pointer;padding:4px 0}
 .mscr small{display:block;font:600 10px var(--f);margin-top:3px}
 .rolefix{margin-top:6px;padding:8px 10px;border:2px solid var(--red);border-radius:10px;background:#fde8e8;font-size:14px}
-.rolefix>b{color:var(--red)}.ssec{border-bottom:1px solid var(--line)}.ssec:last-child{border-bottom:0}
-.ssh{all:unset;box-sizing:border-box;display:flex;gap:12px;align-items:center;width:100%;padding:14px 4px;cursor:pointer;min-height:52px}
-.ssh:focus-visible{outline:3px solid var(--blue);outline-offset:-3px;border-radius:8px}
-.sst{font-weight:800;font-size:19px;flex:0 0 auto;display:flex;align-items:center;gap:8px}.sss{flex:1 1 auto;color:var(--mute);font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ssa{font-size:18px;color:var(--mute)}.sdot{width:11px;height:11px;border-radius:50%;background:var(--amber);display:inline-block}
-.ssec.attn .sss{color:var(--amber);font-weight:700}.ssb{padding:0 0 10px}
-@media(max-width:640px){.ssh{flex-wrap:wrap;row-gap:2px}.sst{flex:1 1 auto}.sss{order:3;flex:1 1 100%;white-space:normal;font-size:14px}.sss:empty{display:none}}
+.rolefix>b{color:var(--red)}
+
 .lanegrid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;max-width:420px}.lanegrid .btn{min-height:48px;font-size:20px;font-weight:800;padding:0}
 .chgd{font-size:11px;font-weight:800;color:#7a4a00;background:#fff1d6;border:1px solid #e0b060;border-radius:6px;padding:0 5px;margin-left:3px}
 .tmlock{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-4px 0 8px;padding:8px 10px;background:var(--soft,#eef2f7);border-radius:10px}
@@ -5974,8 +5868,6 @@ body.board .bd p.mute{font-size:clamp(14px,min(1.4vw,2.4vh),30px)}
 .heatbtns .btn.picked{background:var(--blue);border-color:var(--blue);color:#fff}
 .lane.scr{border-style:dashed;background:#f2f2f2}.lane .scrt{color:var(--red);font-weight:800;font-size:14px}
 .lane .chk{color:var(--green);font-weight:800;font-size:13px}
-.mrow{display:grid;grid-template-columns:3.6em minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
-.mrow .btn{min-height:42px;padding:6px 10px;font-size:15px}
 .btn.ok-on{background:var(--green);border-color:var(--green);color:#fff}.btn.scr-on{background:var(--red);border-color:var(--red);color:#fff}
 .prow.brk{background:#fff4d6}.prow .tm2{font:700 15px var(--fn);color:var(--ink)}
 .tmv{display:grid;gap:12px;max-width:900px;margin:0 auto}
@@ -6039,9 +5931,6 @@ body.board .bd p.mute{font-size:clamp(14px,min(1.4vw,2.4vh),30px)}
  main{padding-bottom:40px}
  th,td{padding:7px 8px}td{vertical-align:middle}
  td .crew{display:inline;margin-left:8px}td.tm>div,td.tm .split{display:inline;margin-left:10px}
- .entt{columns:2;column-gap:22px}.entt .er{break-inside:avoid}
- .syscols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
- .syscols>div{display:grid;gap:12px;align-content:start;min-width:0}.syscols .card{margin:0}
  .cols .grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
  .lane{padding:8px 10px}.lane .n{font-size:17px}.lane .t{font-size:17px}
  .mlanes{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(var(--mr,5),auto);grid-auto-flow:column;gap:0 10px}
@@ -6054,11 +5943,10 @@ body.board .bd p.mute{font-size:clamp(14px,min(1.4vw,2.4vh),30px)}
  .mlanes{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(var(--mr,5),auto);grid-auto-flow:column;gap:0 12px}
  .mlane{margin-top:5px}.mtap{min-height:46px;padding:4px 8px}.mscr{height:44px}
  .msend{margin-top:8px;padding:10px;min-height:48px}.mcard{padding:10px 12px}.mpick{padding-bottom:6px}
- .entt{columns:2;column-gap:28px}.entt .er{break-inside:avoid;padding:6px 2px}
  .ofrow{flex-wrap:wrap;padding:5px 0}.ofrow .nm{flex:1 1 8em;min-width:8em;overflow-wrap:anywhere}
  .ofrow .btn.sm{min-height:34px;padding:4px 10px;font-size:14px}
  .chk1{padding:6px 0}.chk1 .mk{flex-basis:26px;height:26px;font-size:14px}.chk1 .tx small{font-size:14px}
- .qrs{gap:12px}.syscols .card p{margin:6px 0}
+ .qrs{gap:12px}
 }
 @media (min-width:900px) and (max-width:1399px){.ofrow .ofc{display:none}}
 /* short screens (a laptop at 125-150% scaling): squeeze the chrome so the work fits */
@@ -6078,8 +5966,6 @@ body.board .bd p.mute{font-size:clamp(14px,min(1.4vw,2.4vh),30px)}
  .prow{padding:5px 6px}
  .mtap{min-height:40px}.mno{flex-basis:32px;height:32px;font-size:17px}.mscr{height:38px}.mlane{margin-top:4px}
  .mpick button{padding:3px 10px}.mhelp{display:none}.mbar{margin-top:6px}
- .sysnav{margin-bottom:8px}.sysnav .btn{min-height:38px;padding:4px 12px}
- .entt .er{padding:4px 2px}.entnav{margin-bottom:2px}.entbtn{padding:8px;min-height:44px}
 }
 @media (max-width:1000px){.mb .mbgrid{grid-template-columns:1fr}.mb .mbaside{display:none}}
 /* big screens (desk monitor, TV used as the timing screen): everything 25% larger instead of a thin strip */
@@ -6103,8 +5989,6 @@ body.board .bd p.mute{font-size:clamp(14px,min(1.4vw,2.4vh),30px)}
 .wsb .qrs svg{width:110px;height:110px}
 @media (max-width:599px){.wsb{padding-left:0}}
 @media (max-height:820px){.wsh{padding:6px 0}.wsh .mk{flex-basis:30px;height:30px}.wsh .tx{font-size:17px}.wsh .tx small{font-size:14px}}
-.bbar{height:16px;border:2px solid var(--line);border-radius:8px;overflow:hidden;background:#fff;max-width:320px}.bbar i{display:block;height:100%}
-.bbar.good i{background:var(--green)}.bbar.amb i{background:var(--amber)}.bbar.bad i{background:var(--red)}
 .fixp{max-width:900px;margin:0 auto;padding:4px 2px 30px}.fixp input[type=search]{width:100%;margin:4px 0 6px;font-size:18px;padding:10px 12px}
 .fxsec{margin:18px 0 4px;font-size:20px;color:var(--blue)}.fxi{background:#fff;border:2px solid var(--line);border-radius:10px;padding:2px 14px;margin:6px 0}
 .fxi summary{font-weight:800;font-size:18px;padding:10px 0;cursor:pointer}.fxi[open] summary{border-bottom:1px solid var(--soft)}
@@ -6182,8 +6066,6 @@ tr.tap:hover{background:#f6f7f9}
 @media (max-width:1530px){#racewarn{margin:0 16px}}
 .toast,.undo{border-radius:14px}
 details{border-bottom:1px solid var(--line)}
-.ssec{border-bottom:1px solid var(--line)}
-.sysnav .btn{border-radius:99px}
 .tests div{border-width:1px;border-radius:14px;background:#fff}
 #testfs .tests div{border-width:2px}
 .chip{border-radius:99px}
@@ -6213,16 +6095,13 @@ details{border-bottom:1px solid var(--line)}
 #estopfs .esrace{font:800 clamp(18px,3.6vw,34px)/1.2 var(--f);background:#fff;color:#8f1308;border-radius:16px;padding:12px 18px}
 #estopfs .eshelp{font:600 clamp(16px,2.6vw,24px)/1.3 var(--f);opacity:.95}
 body.estopped{overflow:hidden}
-.hrow{padding:10px 0;border-top:1px solid var(--line);display:grid;gap:5px}.card .hrow:first-of-type{border-top:0}.hsrow{display:block!important}.hsrow .hrow:first-child{border-top:0}
+.hrow{padding:10px 0;border-top:1px solid var(--line);display:grid;gap:5px}.card .hrow:first-of-type{border-top:0}
 .hhd{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}.hn{font-weight:800;font-size:16px}
 .hv{font-weight:800;font-size:18px;display:flex;gap:8px;align-items:baseline}.hv small{font-size:14px;font-weight:800}
 .hv.good small{color:var(--green)}.hv.amb small{color:var(--amber)}.hv.bad small{color:var(--red)}
 .hu{display:block;color:var(--ink);font-weight:700;margin-bottom:2px}.hx .btn{margin-top:6px}
 .hbar{height:10px;border-radius:99px;background:var(--soft);overflow:hidden}.hbar i{display:block;height:100%;border-radius:99px;background:var(--green)}
 .hbar.amb i{background:var(--amber)}.hbar.bad i{background:var(--red)}.hx{font-size:13px;color:var(--mute);line-height:1.4}
-.tbar{position:relative;height:14px;border-radius:99px;background:var(--soft);overflow:visible;margin-top:4px}
-.tbar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--green)}.tbar.hot i{background:var(--amber)}.tbar.crit i{background:var(--red)}
-.tbar b{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink);opacity:.35}
 .tmon{display:grid;gap:2px;text-align:left;width:100%;border-radius:16px!important;padding:12px 16px;background:#e8f0fe;color:#0a3ea8;margin:0 0 10px}
 .tmon span{font-weight:600;font-size:14px}
 .tmal{border-radius:18px;padding:14px 16px;margin:0 0 10px;box-shadow:var(--sh);display:grid;gap:3px}
@@ -6314,12 +6193,6 @@ a{color:var(--blue)}a:hover{color:var(--ink)}
 .card.slist{background:none;box-shadow:none;padding:0}
 .sysp .card.slist,#sysres .card.slist{background:#fff;padding:6px 16px;border:1px solid var(--line);margin-bottom:12px}.sysp .srow{border-bottom:1px solid var(--line);padding:10px 0}.sysp .slist>.srow:last-child{border-bottom:0}
 @media (min-width:900px){.sysp .srow{grid-template-columns:150px minmax(0,1fr) auto}}
-.ssec{background:#fff;border:0!important;border-radius:20px;box-shadow:var(--sh);margin:0 0 14px;padding:0 18px;overflow:hidden}
-.ssec .ssh{padding:16px 0}
-.ssec.open .ssh{border-bottom:1px solid var(--line);margin-bottom:2px}
-.ssec.attn{box-shadow:inset 0 0 0 2px var(--amber),var(--sh)}
-.ssec .srow{border-bottom:1px solid var(--line);padding:10px 0}.ssec .ssb>.srow:last-child,.ssec .ssb>:last-child .srow:last-child{border-bottom:0}
-.ssec .srow.hi{margin:0 -18px;padding:10px 18px}
 .mb .mbrows,.mb .mbca,.mb .mbcb{gap:calc(1.6*var(--u))}
 .mb .mbbig{padding:0!important;overflow:hidden;box-shadow:var(--sh)}
 .mb .mbbig>.hd{background:#fff1dc;padding:calc(.9*var(--u)) 1.2vw calc(.3*var(--u))}
@@ -6380,7 +6253,6 @@ a{color:var(--blue)}a:hover{color:var(--ink)}
 .hasstrip{padding-bottom:calc(clamp(16px,1.6vw,30px)*1.3 + 2vh + 10px)!important}
 .bxtv.hasstrip:not(.ph) .bxo{max-height:64vh}}
 .bxpv{font-size:16px;color:#5b6472;border-top:1px solid #e3e6eb;padding-top:10px;margin-top:4px}
-.bxclub{font-size:15px;color:#5b6472;font-weight:600}
 .bxoff{text-align:center;font-size:14px;margin-top:6px}
 body.bxb main{max-width:none}
 .bxtv{padding:2vh 2vw;max-width:none;min-height:100vh;box-sizing:border-box}
@@ -6421,7 +6293,7 @@ body.bxb main{max-width:none}
 <div class="sheet" id="sheet"><div class="in" id="sheetin"></div></div>
 <div class="toast" id="toast"></div>
 <div class="undo" id="undo"><span id="undotxt"></span><button class="btn" id="undobtn">Undo</button></div>
-<script>/* QR codes made on this computer, no internet needed. qrcode-generator 1.4.4 */
+<script>/* QR codes made on the Pi, no internet needed. qrcode-generator 1.4.4 */
 // Copyright (c) 2009 Kazuhiko Arase
 // Licensed under the MIT license:
 var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],f={},c=function(t,r){o=function(t){for(var r=new Array(t),e=0;e<t;e+=1){r[e]=new Array(t);for(var n=0;n<t;n+=1)r[e][n]=null}return r}(i=4*e+17),l(0,0),l(i-7,0),l(0,i-7),s(),h(),d(t,r),e>=7&&v(t),null==a&&(a=p(e,n,u)),w(a,r)},l=function(t,r){for(var e=-1;e<=7;e+=1)if(!(t+e<=-1||i<=t+e))for(var n=-1;n<=7;n+=1)r+n<=-1||i<=r+n||(o[t+e][r+n]=0<=e&&e<=6&&(0==n||6==n)||0<=n&&n<=6&&(0==e||6==e)||2<=e&&e<=4&&2<=n&&n<=4)},h=function(){for(var t=8;t<i-8;t+=1)null==o[t][6]&&(o[t][6]=t%2==0);for(var r=8;r<i-8;r+=1)null==o[6][r]&&(o[6][r]=r%2==0)},s=function(){for(var t=B.getPatternPosition(e),r=0;r<t.length;r+=1)for(var n=0;n<t.length;n+=1){var i=t[r],a=t[n];if(null==o[i][a])for(var u=-2;u<=2;u+=1)for(var f=-2;f<=2;f+=1)o[i+u][a+f]=-2==u||2==u||-2==f||2==f||0==u&&0==f}},v=function(t){for(var r=B.getBCHTypeNumber(e),n=0;n<18;n+=1){var a=!t&&1==(r>>n&1);o[Math.floor(n/3)][n%3+i-8-3]=a}for(n=0;n<18;n+=1){a=!t&&1==(r>>n&1);o[n%3+i-8-3][Math.floor(n/3)]=a}},d=function(t,r){for(var e=n<<3|r,a=B.getBCHTypeInfo(e),u=0;u<15;u+=1){var f=!t&&1==(a>>u&1);u<6?o[u][8]=f:u<8?o[u+1][8]=f:o[i-15+u][8]=f}for(u=0;u<15;u+=1){f=!t&&1==(a>>u&1);u<8?o[8][i-u-1]=f:u<9?o[8][15-u-1+1]=f:o[8][15-u-1]=f}o[i-8][8]=!t},w=function(t,r){for(var e=-1,n=i-1,a=7,u=0,f=B.getMaskFunction(r),c=i-1;c>0;c-=2)for(6==c&&(c-=1);;){for(var g=0;g<2;g+=1)if(null==o[n][c-g]){var l=!1;u<t.length&&(l=1==(t[u]>>>a&1)),f(n,c-g)&&(l=!l),o[n][c-g]=l,-1==(a-=1)&&(u+=1,a=7)}if((n+=e)<0||i<=n){n-=e,e=-e;break}}},p=function(t,r,e){for(var n=A.getRSBlocks(t,r),o=b(),i=0;i<e.length;i+=1){var a=e[i];o.put(a.getMode(),4),o.put(a.getLength(),B.getLengthInBits(a.getMode(),t)),a.write(o)}var u=0;for(i=0;i<n.length;i+=1)u+=n[i].dataCount;if(o.getLengthInBits()>8*u)throw"code length overflow. ("+o.getLengthInBits()+">"+8*u+")";for(o.getLengthInBits()+4<=8*u&&o.put(0,4);o.getLengthInBits()%8!=0;)o.putBit(!1);for(;!(o.getLengthInBits()>=8*u||(o.put(236,8),o.getLengthInBits()>=8*u));)o.put(17,8);return function(t,r){for(var e=0,n=0,o=0,i=new Array(r.length),a=new Array(r.length),u=0;u<r.length;u+=1){var f=r[u].dataCount,c=r[u].totalCount-f;n=Math.max(n,f),o=Math.max(o,c),i[u]=new Array(f);for(var g=0;g<i[u].length;g+=1)i[u][g]=255&t.getBuffer()[g+e];e+=f;var l=B.getErrorCorrectPolynomial(c),h=k(i[u],l.getLength()-1).mod(l);for(a[u]=new Array(l.getLength()-1),g=0;g<a[u].length;g+=1){var s=g+h.getLength()-a[u].length;a[u][g]=s>=0?h.getAt(s):0}}var v=0;for(g=0;g<r.length;g+=1)v+=r[g].totalCount;var d=new Array(v),w=0;for(g=0;g<n;g+=1)for(u=0;u<r.length;u+=1)g<i[u].length&&(d[w]=i[u][g],w+=1);for(g=0;g<o;g+=1)for(u=0;u<r.length;u+=1)g<a[u].length&&(d[w]=a[u][g],w+=1);return d}(o,n)};f.addData=function(t,r){var e=null;switch(r=r||"Byte"){case"Numeric":e=M(t);break;case"Alphanumeric":e=x(t);break;case"Byte":e=m(t);break;case"Kanji":e=L(t);break;default:throw"mode:"+r}u.push(e),a=null},f.isDark=function(t,r){if(t<0||i<=t||r<0||i<=r)throw t+","+r;return o[t][r]},f.getModuleCount=function(){return i},f.make=function(){if(e<1){for(var t=1;t<40;t++){for(var r=A.getRSBlocks(t,n),o=b(),i=0;i<u.length;i++){var a=u[i];o.put(a.getMode(),4),o.put(a.getLength(),B.getLengthInBits(a.getMode(),t)),a.write(o)}var g=0;for(i=0;i<r.length;i++)g+=r[i].dataCount;if(o.getLengthInBits()<=8*g)break}e=t}c(!1,function(){for(var t=0,r=0,e=0;e<8;e+=1){c(!0,e);var n=B.getLostPoint(f);(0==e||t>n)&&(t=n,r=e)}return r}())},f.createTableTag=function(t,r){t=t||2;var e="";e+='<table style="',e+=" border-width: 0px; border-style: none;",e+=" border-collapse: collapse;",e+=" padding: 0px; margin: "+(r=void 0===r?4*t:r)+"px;",e+='">',e+="<tbody>";for(var n=0;n<f.getModuleCount();n+=1){e+="<tr>";for(var o=0;o<f.getModuleCount();o+=1)e+='<td style="',e+=" border-width: 0px; border-style: none;",e+=" border-collapse: collapse;",e+=" padding: 0px; margin: 0px;",e+=" width: "+t+"px;",e+=" height: "+t+"px;",e+=" background-color: ",e+=f.isDark(n,o)?"#000000":"#ffffff",e+=";",e+='"/>';e+="</tr>"}return e+="</tbody>",e+="</table>"},f.createSvgTag=function(t,r,e,n){var o={};"object"==typeof arguments[0]&&(t=(o=arguments[0]).cellSize,r=o.margin,e=o.alt,n=o.title),t=t||2,r=void 0===r?4*t:r,(e="string"==typeof e?{text:e}:e||{}).text=e.text||null,e.id=e.text?e.id||"qrcode-description":null,(n="string"==typeof n?{text:n}:n||{}).text=n.text||null,n.id=n.text?n.id||"qrcode-title":null;var i,a,u,c,g=f.getModuleCount()*t+2*r,l="";for(c="l"+t+",0 0,"+t+" -"+t+",0 0,-"+t+"z ",l+='<svg version="1.1" xmlns="http://www.w3.org/2000/svg"',l+=o.scalable?"":' width="'+g+'px" height="'+g+'px"',l+=' viewBox="0 0 '+g+" "+g+'" ',l+=' preserveAspectRatio="xMinYMin meet"',l+=n.text||e.text?' role="img" aria-labelledby="'+y([n.id,e.id].join(" ").trim())+'"':"",l+=">",l+=n.text?'<title id="'+y(n.id)+'">'+y(n.text)+"</title>":"",l+=e.text?'<description id="'+y(e.id)+'">'+y(e.text)+"</description>":"",l+='<rect width="100%" height="100%" fill="white" cx="0" cy="0"/>',l+='<path d="',a=0;a<f.getModuleCount();a+=1)for(u=a*t+r,i=0;i<f.getModuleCount();i+=1)f.isDark(a,i)&&(l+="M"+(i*t+r)+","+u+c);return l+='" stroke="transparent" fill="black"/>',l+="</svg>"},f.createDataURL=function(t,r){t=t||2,r=void 0===r?4*t:r;var e=f.getModuleCount()*t+2*r,n=r,o=e-r;return I(e,e,(function(r,e){if(n<=r&&r<o&&n<=e&&e<o){var i=Math.floor((r-n)/t),a=Math.floor((e-n)/t);return f.isDark(a,i)?0:1}return 1}))},f.createImgTag=function(t,r,e){t=t||2,r=void 0===r?4*t:r;var n=f.getModuleCount()*t+2*r,o="";return o+="<img",o+=' src="',o+=f.createDataURL(t,r),o+='"',o+=' width="',o+=n,o+='"',o+=' height="',o+=n,o+='"',e&&(o+=' alt="',o+=y(e),o+='"'),o+="/>"};var y=function(t){for(var r="",e=0;e<t.length;e+=1){var n=t.charAt(e);switch(n){case"<":r+="&lt;";break;case">":r+="&gt;";break;case"&":r+="&amp;";break;case'"':r+="&quot;";break;default:r+=n}}return r};return f.createASCII=function(t,r){if((t=t||1)<2)return function(t){t=void 0===t?2:t;var r,e,n,o,i,a=1*f.getModuleCount()+2*t,u=t,c=a-t,g={"██":"█","█ ":"▀"," █":"▄","  ":" "},l={"██":"▀","█ ":"▀"," █":" ","  ":" "},h="";for(r=0;r<a;r+=2){for(n=Math.floor((r-u)/1),o=Math.floor((r+1-u)/1),e=0;e<a;e+=1)i="█",u<=e&&e<c&&u<=r&&r<c&&f.isDark(n,Math.floor((e-u)/1))&&(i=" "),u<=e&&e<c&&u<=r+1&&r+1<c&&f.isDark(o,Math.floor((e-u)/1))?i+=" ":i+="█",h+=t<1&&r+1>=c?l[i]:g[i];h+="\n"}return a%2&&t>0?h.substring(0,h.length-a-1)+Array(a+1).join("▀"):h.substring(0,h.length-1)}(r);t-=1,r=void 0===r?2*t:r;var e,n,o,i,a=f.getModuleCount()*t+2*r,u=r,c=a-r,g=Array(t+1).join("██"),l=Array(t+1).join("  "),h="",s="";for(e=0;e<a;e+=1){for(o=Math.floor((e-u)/t),s="",n=0;n<a;n+=1)i=1,u<=n&&n<c&&u<=e&&e<c&&f.isDark(o,Math.floor((n-u)/t))&&(i=0),s+=i?g:l;for(o=0;o<t;o+=1)h+=s+"\n"}return h.substring(0,h.length-1)},f.renderTo2dContext=function(t,r){r=r||2;for(var e=f.getModuleCount(),n=0;n<e;n++)for(var o=0;o<e;o++)t.fillStyle=f.isDark(n,o)?"black":"white",t.fillRect(n*r,o*r,r,r)},f};t.stringToBytes=(t.stringToBytesFuncs={default:function(t){for(var r=[],e=0;e<t.length;e+=1){var n=t.charCodeAt(e);r.push(255&n)}return r}}).default,t.createStringToBytes=function(t,r){var e=function(){for(var e=S(t),n=function(){var t=e.read();if(-1==t)throw"eof";return t},o=0,i={};;){var a=e.read();if(-1==a)break;var u=n(),f=n()<<8|n();i[String.fromCharCode(a<<8|u)]=f,o+=1}if(o!=r)throw o+" != "+r;return i}(),n="?".charCodeAt(0);return function(t){for(var r=[],o=0;o<t.length;o+=1){var i=t.charCodeAt(o);if(i<128)r.push(i);else{var a=e[t.charAt(o)];"number"==typeof a?(255&a)==a?r.push(a):(r.push(a>>>8),r.push(255&a)):r.push(n)}}return r}};var r,e,n,o,i,a=1,u=2,f=4,c=8,g={L:1,M:0,Q:3,H:2},l=0,h=1,s=2,v=3,d=4,w=5,p=6,y=7,B=(r=[[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50],[6,30,54],[6,32,58],[6,34,62],[6,26,46,66],[6,26,48,70],[6,26,50,74],[6,30,54,78],[6,30,56,82],[6,30,58,86],[6,34,62,90],[6,28,50,72,94],[6,26,50,74,98],[6,30,54,78,102],[6,28,54,80,106],[6,32,58,84,110],[6,30,58,86,114],[6,34,62,90,118],[6,26,50,74,98,122],[6,30,54,78,102,126],[6,26,52,78,104,130],[6,30,56,82,108,134],[6,34,60,86,112,138],[6,30,58,86,114,142],[6,34,62,90,118,146],[6,30,54,78,102,126,150],[6,24,50,76,102,128,154],[6,28,54,80,106,132,158],[6,32,58,84,110,136,162],[6,26,54,82,110,138,166],[6,30,58,86,114,142,170]],e=1335,n=7973,i=function(t){for(var r=0;0!=t;)r+=1,t>>>=1;return r},(o={}).getBCHTypeInfo=function(t){for(var r=t<<10;i(r)-i(e)>=0;)r^=e<<i(r)-i(e);return 21522^(t<<10|r)},o.getBCHTypeNumber=function(t){for(var r=t<<12;i(r)-i(n)>=0;)r^=n<<i(r)-i(n);return t<<12|r},o.getPatternPosition=function(t){return r[t-1]},o.getMaskFunction=function(t){switch(t){case l:return function(t,r){return(t+r)%2==0};case h:return function(t,r){return t%2==0};case s:return function(t,r){return r%3==0};case v:return function(t,r){return(t+r)%3==0};case d:return function(t,r){return(Math.floor(t/2)+Math.floor(r/3))%2==0};case w:return function(t,r){return t*r%2+t*r%3==0};case p:return function(t,r){return(t*r%2+t*r%3)%2==0};case y:return function(t,r){return(t*r%3+(t+r)%2)%2==0};default:throw"bad maskPattern:"+t}},o.getErrorCorrectPolynomial=function(t){for(var r=k([1],0),e=0;e<t;e+=1)r=r.multiply(k([1,C.gexp(e)],0));return r},o.getLengthInBits=function(t,r){if(1<=r&&r<10)switch(t){case a:return 10;case u:return 9;case f:case c:return 8;default:throw"mode:"+t}else if(r<27)switch(t){case a:return 12;case u:return 11;case f:return 16;case c:return 10;default:throw"mode:"+t}else{if(!(r<41))throw"type:"+r;switch(t){case a:return 14;case u:return 13;case f:return 16;case c:return 12;default:throw"mode:"+t}}},o.getLostPoint=function(t){for(var r=t.getModuleCount(),e=0,n=0;n<r;n+=1)for(var o=0;o<r;o+=1){for(var i=0,a=t.isDark(n,o),u=-1;u<=1;u+=1)if(!(n+u<0||r<=n+u))for(var f=-1;f<=1;f+=1)o+f<0||r<=o+f||0==u&&0==f||a==t.isDark(n+u,o+f)&&(i+=1);i>5&&(e+=3+i-5)}for(n=0;n<r-1;n+=1)for(o=0;o<r-1;o+=1){var c=0;t.isDark(n,o)&&(c+=1),t.isDark(n+1,o)&&(c+=1),t.isDark(n,o+1)&&(c+=1),t.isDark(n+1,o+1)&&(c+=1),0!=c&&4!=c||(e+=3)}for(n=0;n<r;n+=1)for(o=0;o<r-6;o+=1)t.isDark(n,o)&&!t.isDark(n,o+1)&&t.isDark(n,o+2)&&t.isDark(n,o+3)&&t.isDark(n,o+4)&&!t.isDark(n,o+5)&&t.isDark(n,o+6)&&(e+=40);for(o=0;o<r;o+=1)for(n=0;n<r-6;n+=1)t.isDark(n,o)&&!t.isDark(n+1,o)&&t.isDark(n+2,o)&&t.isDark(n+3,o)&&t.isDark(n+4,o)&&!t.isDark(n+5,o)&&t.isDark(n+6,o)&&(e+=40);var g=0;for(o=0;o<r;o+=1)for(n=0;n<r;n+=1)t.isDark(n,o)&&(g+=1);return e+=Math.abs(100*g/r/r-50)/5*10},o),C=function(){for(var t=new Array(256),r=new Array(256),e=0;e<8;e+=1)t[e]=1<<e;for(e=8;e<256;e+=1)t[e]=t[e-4]^t[e-5]^t[e-6]^t[e-8];for(e=0;e<255;e+=1)r[t[e]]=e;var n={glog:function(t){if(t<1)throw"glog("+t+")";return r[t]},gexp:function(r){for(;r<0;)r+=255;for(;r>=256;)r-=255;return t[r]}};return n}();function k(t,r){if(void 0===t.length)throw t.length+"/"+r;var e=function(){for(var e=0;e<t.length&&0==t[e];)e+=1;for(var n=new Array(t.length-e+r),o=0;o<t.length-e;o+=1)n[o]=t[o+e];return n}(),n={getAt:function(t){return e[t]},getLength:function(){return e.length},multiply:function(t){for(var r=new Array(n.getLength()+t.getLength()-1),e=0;e<n.getLength();e+=1)for(var o=0;o<t.getLength();o+=1)r[e+o]^=C.gexp(C.glog(n.getAt(e))+C.glog(t.getAt(o)));return k(r,0)},mod:function(t){if(n.getLength()-t.getLength()<0)return n;for(var r=C.glog(n.getAt(0))-C.glog(t.getAt(0)),e=new Array(n.getLength()),o=0;o<n.getLength();o+=1)e[o]=n.getAt(o);for(o=0;o<t.getLength();o+=1)e[o]^=C.gexp(C.glog(t.getAt(o))+r);return k(e,0).mod(t)}};return n}var A=function(){var t=[[1,26,19],[1,26,16],[1,26,13],[1,26,9],[1,44,34],[1,44,28],[1,44,22],[1,44,16],[1,70,55],[1,70,44],[2,35,17],[2,35,13],[1,100,80],[2,50,32],[2,50,24],[4,25,9],[1,134,108],[2,67,43],[2,33,15,2,34,16],[2,33,11,2,34,12],[2,86,68],[4,43,27],[4,43,19],[4,43,15],[2,98,78],[4,49,31],[2,32,14,4,33,15],[4,39,13,1,40,14],[2,121,97],[2,60,38,2,61,39],[4,40,18,2,41,19],[4,40,14,2,41,15],[2,146,116],[3,58,36,2,59,37],[4,36,16,4,37,17],[4,36,12,4,37,13],[2,86,68,2,87,69],[4,69,43,1,70,44],[6,43,19,2,44,20],[6,43,15,2,44,16],[4,101,81],[1,80,50,4,81,51],[4,50,22,4,51,23],[3,36,12,8,37,13],[2,116,92,2,117,93],[6,58,36,2,59,37],[4,46,20,6,47,21],[7,42,14,4,43,15],[4,133,107],[8,59,37,1,60,38],[8,44,20,4,45,21],[12,33,11,4,34,12],[3,145,115,1,146,116],[4,64,40,5,65,41],[11,36,16,5,37,17],[11,36,12,5,37,13],[5,109,87,1,110,88],[5,65,41,5,66,42],[5,54,24,7,55,25],[11,36,12,7,37,13],[5,122,98,1,123,99],[7,73,45,3,74,46],[15,43,19,2,44,20],[3,45,15,13,46,16],[1,135,107,5,136,108],[10,74,46,1,75,47],[1,50,22,15,51,23],[2,42,14,17,43,15],[5,150,120,1,151,121],[9,69,43,4,70,44],[17,50,22,1,51,23],[2,42,14,19,43,15],[3,141,113,4,142,114],[3,70,44,11,71,45],[17,47,21,4,48,22],[9,39,13,16,40,14],[3,135,107,5,136,108],[3,67,41,13,68,42],[15,54,24,5,55,25],[15,43,15,10,44,16],[4,144,116,4,145,117],[17,68,42],[17,50,22,6,51,23],[19,46,16,6,47,17],[2,139,111,7,140,112],[17,74,46],[7,54,24,16,55,25],[34,37,13],[4,151,121,5,152,122],[4,75,47,14,76,48],[11,54,24,14,55,25],[16,45,15,14,46,16],[6,147,117,4,148,118],[6,73,45,14,74,46],[11,54,24,16,55,25],[30,46,16,2,47,17],[8,132,106,4,133,107],[8,75,47,13,76,48],[7,54,24,22,55,25],[22,45,15,13,46,16],[10,142,114,2,143,115],[19,74,46,4,75,47],[28,50,22,6,51,23],[33,46,16,4,47,17],[8,152,122,4,153,123],[22,73,45,3,74,46],[8,53,23,26,54,24],[12,45,15,28,46,16],[3,147,117,10,148,118],[3,73,45,23,74,46],[4,54,24,31,55,25],[11,45,15,31,46,16],[7,146,116,7,147,117],[21,73,45,7,74,46],[1,53,23,37,54,24],[19,45,15,26,46,16],[5,145,115,10,146,116],[19,75,47,10,76,48],[15,54,24,25,55,25],[23,45,15,25,46,16],[13,145,115,3,146,116],[2,74,46,29,75,47],[42,54,24,1,55,25],[23,45,15,28,46,16],[17,145,115],[10,74,46,23,75,47],[10,54,24,35,55,25],[19,45,15,35,46,16],[17,145,115,1,146,116],[14,74,46,21,75,47],[29,54,24,19,55,25],[11,45,15,46,46,16],[13,145,115,6,146,116],[14,74,46,23,75,47],[44,54,24,7,55,25],[59,46,16,1,47,17],[12,151,121,7,152,122],[12,75,47,26,76,48],[39,54,24,14,55,25],[22,45,15,41,46,16],[6,151,121,14,152,122],[6,75,47,34,76,48],[46,54,24,10,55,25],[2,45,15,64,46,16],[17,152,122,4,153,123],[29,74,46,14,75,47],[49,54,24,10,55,25],[24,45,15,46,46,16],[4,152,122,18,153,123],[13,74,46,32,75,47],[48,54,24,14,55,25],[42,45,15,32,46,16],[20,147,117,4,148,118],[40,75,47,7,76,48],[43,54,24,22,55,25],[10,45,15,67,46,16],[19,148,118,6,149,119],[18,75,47,31,76,48],[34,54,24,34,55,25],[20,45,15,61,46,16]],r=function(t,r){var e={};return e.totalCount=t,e.dataCount=r,e},e={};return e.getRSBlocks=function(e,n){var o=function(r,e){switch(e){case g.L:return t[4*(r-1)+0];case g.M:return t[4*(r-1)+1];case g.Q:return t[4*(r-1)+2];case g.H:return t[4*(r-1)+3];default:return}}(e,n);if(void 0===o)throw"bad rs block @ typeNumber:"+e+"/errorCorrectionLevel:"+n;for(var i=o.length/3,a=[],u=0;u<i;u+=1)for(var f=o[3*u+0],c=o[3*u+1],l=o[3*u+2],h=0;h<f;h+=1)a.push(r(c,l));return a},e}(),b=function(){var t=[],r=0,e={getBuffer:function(){return t},getAt:function(r){var e=Math.floor(r/8);return 1==(t[e]>>>7-r%8&1)},put:function(t,r){for(var n=0;n<r;n+=1)e.putBit(1==(t>>>r-n-1&1))},getLengthInBits:function(){return r},putBit:function(e){var n=Math.floor(r/8);t.length<=n&&t.push(0),e&&(t[n]|=128>>>r%8),r+=1}};return e},M=function(t){var r=a,e=t,n={getMode:function(){return r},getLength:function(t){return e.length},write:function(t){for(var r=e,n=0;n+2<r.length;)t.put(o(r.substring(n,n+3)),10),n+=3;n<r.length&&(r.length-n==1?t.put(o(r.substring(n,n+1)),4):r.length-n==2&&t.put(o(r.substring(n,n+2)),7))}},o=function(t){for(var r=0,e=0;e<t.length;e+=1)r=10*r+i(t.charAt(e));return r},i=function(t){if("0"<=t&&t<="9")return t.charCodeAt(0)-"0".charCodeAt(0);throw"illegal char :"+t};return n},x=function(t){var r=u,e=t,n={getMode:function(){return r},getLength:function(t){return e.length},write:function(t){for(var r=e,n=0;n+1<r.length;)t.put(45*o(r.charAt(n))+o(r.charAt(n+1)),11),n+=2;n<r.length&&t.put(o(r.charAt(n)),6)}},o=function(t){if("0"<=t&&t<="9")return t.charCodeAt(0)-"0".charCodeAt(0);if("A"<=t&&t<="Z")return t.charCodeAt(0)-"A".charCodeAt(0)+10;switch(t){case" ":return 36;case"$":return 37;case"%":return 38;case"*":return 39;case"+":return 40;case"-":return 41;case".":return 42;case"/":return 43;case":":return 44;default:throw"illegal char :"+t}};return n},m=function(r){var e=f,n=t.stringToBytes(r),o={getMode:function(){return e},getLength:function(t){return n.length},write:function(t){for(var r=0;r<n.length;r+=1)t.put(n[r],8)}};return o},L=function(r){var e=c,n=t.stringToBytesFuncs.SJIS;if(!n)throw"sjis not supported.";!function(t,r){var e=n("友");if(2!=e.length||38726!=(e[0]<<8|e[1]))throw"sjis not supported."}();var o=n(r),i={getMode:function(){return e},getLength:function(t){return~~(o.length/2)},write:function(t){for(var r=o,e=0;e+1<r.length;){var n=(255&r[e])<<8|255&r[e+1];if(33088<=n&&n<=40956)n-=33088;else{if(!(57408<=n&&n<=60351))throw"illegal char at "+(e+1)+"/"+n;n-=49472}n=192*(n>>>8&255)+(255&n),t.put(n,13),e+=2}if(e<r.length)throw"illegal char at "+(e+1)}};return i},D=function(){var t=[],r={writeByte:function(r){t.push(255&r)},writeShort:function(t){r.writeByte(t),r.writeByte(t>>>8)},writeBytes:function(t,e,n){e=e||0,n=n||t.length;for(var o=0;o<n;o+=1)r.writeByte(t[o+e])},writeString:function(t){for(var e=0;e<t.length;e+=1)r.writeByte(t.charCodeAt(e))},toByteArray:function(){return t},toString:function(){var r="";r+="[";for(var e=0;e<t.length;e+=1)e>0&&(r+=","),r+=t[e];return r+="]"}};return r},S=function(t){var r=t,e=0,n=0,o=0,i={read:function(){for(;o<8;){if(e>=r.length){if(0==o)return-1;throw"unexpected end of file./"+o}var t=r.charAt(e);if(e+=1,"="==t)return o=0,-1;t.match(/^\s$/)||(n=n<<6|a(t.charCodeAt(0)),o+=6)}var i=n>>>o-8&255;return o-=8,i}},a=function(t){if(65<=t&&t<=90)return t-65;if(97<=t&&t<=122)return t-97+26;if(48<=t&&t<=57)return t-48+52;if(43==t)return 62;if(47==t)return 63;throw"c:"+t};return i},I=function(t,r,e){for(var n=function(t,r){var e=t,n=r,o=new Array(t*r),i={setPixel:function(t,r,n){o[r*e+t]=n},write:function(t){t.writeString("GIF87a"),t.writeShort(e),t.writeShort(n),t.writeByte(128),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(255),t.writeByte(255),t.writeByte(255),t.writeString(","),t.writeShort(0),t.writeShort(0),t.writeShort(e),t.writeShort(n),t.writeByte(0);var r=a(2);t.writeByte(2);for(var o=0;r.length-o>255;)t.writeByte(255),t.writeBytes(r,o,255),o+=255;t.writeByte(r.length-o),t.writeBytes(r,o,r.length-o),t.writeByte(0),t.writeString(";")}},a=function(t){for(var r=1<<t,e=1+(1<<t),n=t+1,i=u(),a=0;a<r;a+=1)i.add(String.fromCharCode(a));i.add(String.fromCharCode(r)),i.add(String.fromCharCode(e));var f,c,g,l=D(),h=(f=l,c=0,g=0,{write:function(t,r){if(t>>>r!=0)throw"length over";for(;c+r>=8;)f.writeByte(255&(t<<c|g)),r-=8-c,t>>>=8-c,g=0,c=0;g|=t<<c,c+=r},flush:function(){c>0&&f.writeByte(g)}});h.write(r,n);var s=0,v=String.fromCharCode(o[s]);for(s+=1;s<o.length;){var d=String.fromCharCode(o[s]);s+=1,i.contains(v+d)?v+=d:(h.write(i.indexOf(v),n),i.size()<4095&&(i.size()==1<<n&&(n+=1),i.add(v+d)),v=d)}return h.write(i.indexOf(v),n),h.write(e,n),h.flush(),l.toByteArray()},u=function(){var t={},r=0,e={add:function(n){if(e.contains(n))throw"dup key:"+n;t[n]=r,r+=1},size:function(){return r},indexOf:function(r){return t[r]},contains:function(r){return void 0!==t[r]}};return e};return i}(t,r),o=0;o<r;o+=1)for(var i=0;i<t;i+=1)n.setPixel(i,o,e(i,o));var a=D();n.write(a);for(var u=function(){var t=0,r=0,e=0,n="",o={},i=function(t){n+=String.fromCharCode(a(63&t))},a=function(t){if(t<0);else{if(t<26)return 65+t;if(t<52)return t-26+97;if(t<62)return t-52+48;if(62==t)return 43;if(63==t)return 47}throw"n:"+t};return o.writeByte=function(n){for(t=t<<8|255&n,r+=8,e+=1;r>=6;)i(t>>>r-6),r-=6},o.flush=function(){if(r>0&&(i(t<<6-r),t=0,r=0),e%3!=0)for(var o=3-e%3,a=0;a<o;a+=1)n+="="},o.toString=function(){return n},o}(),f=a.toByteArray(),c=0;c<f.length;c+=1)u.writeByte(f[c]);return u.flush(),"data:image/gif;base64,"+u};return t}();qrcode.stringToBytesFuncs["UTF-8"]=function(t){return function(t){for(var r=[],e=0;e<t.length;e++){var n=t.charCodeAt(e);n<128?r.push(n):n<2048?r.push(192|n>>6,128|63&n):n<55296||n>=57344?r.push(224|n>>12,128|n>>6&63,128|63&n):(e++,n=65536+((1023&n)<<10|1023&t.charCodeAt(e)),r.push(240|n>>18,128|n>>12&63,128|n>>6&63,128|63&n))}return r}(t)},function(t){"function"==typeof define&&define.amd?define([],t):"object"==typeof exports&&(module.exports=t())}((function(){return qrcode}));
@@ -6502,7 +6374,7 @@ function toast(t,ms){ const e=$("toast"); e.textContent=t; e.style.display="bloc
 function myName(){ try{ return localStorage.getItem("irb_name")||""; }catch(e){ return ""; } }
 function setMyName(v){ try{ localStorage.setItem("irb_name",v.trim()); }catch(e){} }
 async function post(url,data){ try{ const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
-  body:JSON.stringify(Object.assign({who:myName()||(st&&st.local?"Timing computer":"?")},data))}); const j=await r.json(); if(j.result!=="ok") toast(j.result); return j.result; }catch(e){ toast("No link to the timing computer"); } }
+  body:JSON.stringify(Object.assign({who:myName()||(st&&st.local?"Timing desk":"?")},data))}); const j=await r.json(); if(j.result!=="ok") toast(j.result); return j.result; }catch(e){ toast("No link to the timing Pi"); } }
 function cmd(c,expect){ return post("/api/cmd",{cmd:c,expect:expect}); }
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{ tab=b.dataset.t;
   document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x===b));
@@ -6537,10 +6409,10 @@ function shownHeat(){
 function crewOf(h,l){ return h&&h.crews?h.crews[String(l)]||"":""; }
 function checkOf(h,l){ return h&&st&&st.checkin&&st.checkin[h.heat_id]?st.checkin[h.heat_id][String(l)]||"":""; }
 function banner(){
-  if(linkDown||!st) return `<div class="banner b-off"><div><div class="big">No link to the timing computer</div>
+  if(linkDown||!st) return `<div class="banner b-off"><div><div class="big">No link to the timing Pi</div>
     <div class="sub">Check this device is on the timing Wi-Fi. The timing box keeps timing and saving while the link is down.</div></div></div>`;
   if(!st.connected) return `<div class="banner b-off"><div><div class="big">Timing box not connected</div>
-    <div class="sub">Plug the timing box's USB cable into this computer. Close Thonny if it is open.</div></div></div>`;
+    <div class="sub">Plug the timing box's USB cable into the Pi.</div></div></div>`;
   if(st.at_prompt) return `<div class="banner b-off"><div><div class="big">Timing program stopped</div>
     <div class="sub">Go to System and press Restart timing program.</div></div></div>`;
   const s=st.state, r=st.race;
@@ -6556,11 +6428,11 @@ function banner(){
 let wizOpen=null, joinDone=false;
 function wizSteps(){ return wizStepsAll().filter(x=>!x.skip); }
 function wizStepsAll(){
-  const pg=st.program||{}, lt=st.last_test, b=st.brand||{}, j=st.join||{}, fw=(st.firewall||{}).state;
+  const pg=st.program||{}, lt=st.last_test, b=st.brand||{}, j=st.join||{};
   return [
     {k:"box",title:"Timing box",ok:st.connected&&!st.faults.length,
      status:!st.connected?"Not connected":st.faults.length?"Check wiring: "+st.faults.join(", "):"Connected · wiring OK",
-     body:()=>!st.connected?`<p>Plug the timing box's USB cable into this computer. If Thonny is open, close it. The app finds the box by itself.</p>`
+     body:()=>!st.connected?`<p>Plug the timing box's USB cable into the Pi. The app finds the box by itself.</p>`
        :st.faults.length?`<p>These look unplugged or held down: <b>${esc(st.faults.join(", "))}</b>. Check those cables.</p>`:`<p class="ok">All good – nothing to do.</p>`},
     {k:"lanes",skip:true,title:"Lanes",ok:!!st.lanes_use&&(!st.connected||!st.lanes_cmd||st.lanes.length===st.lanes_use),
      status:st.lanes_use?st.lanes_use+" lane"+(st.lanes_use>1?"s":"")+" in use":"How many lanes are you racing?",
@@ -6575,10 +6447,10 @@ function wizStepsAll(){
      body:()=>`<div class="choice"><button class="btn" onclick="${st.draw?"goTab('program')":"openLoad()"}">Use LiveHeats<small>${st.draw?"Draw loaded – choose its schedule on the Program tab":"Load the event's draw from LiveHeats (needs internet)"}</small></button>
        <button class="btn" onclick="goTab('program')">Build our own program<small>Type in the events, rounds and heats</small></button>
        <button class="btn" onclick="progDo({mode:'off'},'No program – choose heats one at a time')">No program<small>Pick each heat by hand before SET</small></button></div>`},
-    {k:"phones",opt:true,title:"Phones",ok:!!j.ssid&&fw!==false,status:(j.ssid?"Wi-Fi: "+j.ssid:"Wi-Fi not added")+(fw===false?" · Windows is blocking phones":""),
+    {k:"phones",opt:true,title:"Phones",ok:!!j.ssid,status:j.ssid?"Wi-Fi: "+j.ssid:"Wi-Fi not added",
      body:()=>`<p class="mute" style="margin-top:0">The Wi-Fi officials join – it goes on the join card as a QR code.</p>
        <div class="wform"><input type="text" id="wssid" value="${esc(((st.access||{}).net||{}).ssid||"")}" placeholder="Wi-Fi name"><input type="text" id="wpass" value="${esc(((st.access||{}).net||{}).pass||"")}" placeholder="Wi-Fi password"></div>
-       <div class="row"><button class="btn pri" onclick="offDo({net:{ssid:$('wssid').value,pass:$('wpass').value,addr:a_addr()}},'Saved')">Save Wi-Fi</button></div>${fwBlock()}`},
+       <div class="row"><button class="btn pri" onclick="offDo({net:{ssid:$('wssid').value,pass:$('wpass').value,addr:a_addr()}},'Saved')">Save Wi-Fi</button></div>`},
     {k:"test",title:"Button test",ok:!!(lt&&lt.date===st.today&&!lt.missing.length&&!(lt.clash||[]).length&&!lanesAsk()),
      status:st.test?"Running now":lt&&lt.date===st.today?((lt.missing.length||(lt.clash||[]).length)?testProblems()+" – fix and test again":"All buttons worked"):"Not done today",
      body:()=>st.test?`<p>Press every button – each lane, SET, GO, hold FINISH for 1 second, then press the emergency stop and twist it to release. Then end the test.</p><div class="row"><button class="btn pri" onclick="sysView='today';goTab('system')">Show the test</button></div>`
@@ -6587,10 +6459,6 @@ function wizStepsAll(){
     {k:"card",opt:true,title:"Join card",ok:joinDone,status:joinDone?"Done":"Print it, or save the picture to share",
      body:()=>`${joinCodes(110)}<div class="row"><button class="btn pri" onclick="joinDone=true;printCard();lastKey='';render()">Print</button><button class="btn" onclick="joinDone=true;downloadCard();lastKey='';render()">Download</button></div>`}];
 }
-function fwBlock(){ const f=st.firewall||{};
-  if(f.state!==false) return f.state===true?`<p class="ok" style="margin:6px 0 0">Windows lets phones connect.</p>`:"";
-  return `<div class="warn" style="margin-top:8px"><b>Windows is blocking phones.</b> ${f.busy?"Answer <b>Yes</b> on the Windows prompt on this computer…":"Press Allow phones, then answer Yes on the Windows prompt."}
-    ${f.busy?"":`<div class="row" style="margin-top:6px"><button class="btn pri" onclick="post('/api/firewall',{}).then(()=>toast('Answer Yes on the Windows prompt'))">Allow phones</button></div>`}</div>`; }
 function wizard(){
   const S_=wizSteps(), need=S_.filter(x=>!x.opt), done=S_.filter(x=>x.ok).length;
   let open=wizOpen; if(!open||!S_.find(x=>x.k===open)) open=(S_.find(x=>!x.ok)||{}).k;
@@ -6605,7 +6473,7 @@ function wizard(){
   return h;
 }
 async function brandDo(d,ok){ try{ const j=await (await fetch("/api/brand",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json();
-  toast(j.result==="ok"?ok:j.result); if(j.result==="ok"&&st){ if("setup_done" in d){ st.setup_done=d.setup_done; wizOpen=null; } } }catch(e){ toast("No link to the timing computer"); } lastKey=""; render(); }
+  toast(j.result==="ok"?ok:j.result); if(j.result==="ok"&&st){ if("setup_done" in d){ st.setup_done=d.setup_done; wizOpen=null; } } }catch(e){ toast("No link to the timing Pi"); } lastKey=""; render(); }
 function saveBrand(){ brandDo({club:$("bclub").value,event:$("bevent").value},"Saved"); }
 function logoPick(inp){ const f=inp.files&&inp.files[0]; if(!f) return; const img=new Image(), url=URL.createObjectURL(f);
   img.onload=()=>{ const s=Math.min(1,400/Math.max(img.width,img.height)), c=document.createElement("canvas"); c.width=Math.max(1,Math.round(img.width*s)); c.height=Math.max(1,Math.round(img.height*s));
@@ -6804,19 +6672,18 @@ const TROUBLE=[
     "Opened inside Messenger, Facebook or the Google app (an X at the top, no address bar)? Open it in Chrome, Samsung Internet or Safari instead.",
     "Android + Chrome: phone Settings › Apps › Chrome › Permissions › Nearby devices (or Local network) › Allow. Close Chrome fully and open it again. Do the same for the Google app if you scan with Google Lens.",
     "Still not in Chrome? Chrome › Settings › Privacy and security › turn off Always use secure connections. Or use Samsung Internet.",
-    "No phone at all can connect? On the timing computer: System › Kit owner › Wi-Fi › Allow phones, and answer Yes on the Windows prompt.",
-    "Check the address on the join card matches the one under System. If the computer's address has changed, print a new join card."],true],
+    "Check the address on the join card matches the one under System. If the Pi's address has changed, print a new join card."],true],
   ["Raspberry Pi: the IRB Timing Wi-Fi isn't there","Phones can't see the timing hotspot, or it was switched to home Wi-Fi.",[
     "Give the Pi a minute after switching on – the hotspot starts by itself.",
     "Still missing? Switch the Pi's power off at the wall, wait 10 seconds, switch it on. It always starts on the timing hotspot.",
     "Then join IRB Timing on the phone and open {HS}.",
     "To switch Wi-Fi or power the Pi off without opening the case: System › Kit owner › Wi-Fi, or Power (timing desk only)."]],
-  ["\"No link to the timing computer\"","A red banner on a phone or tablet.",[
+  ["\"No link to the timing Pi\"","A red banner on a phone or tablet.",[
     "The device has dropped off the timing Wi-Fi, gone out of range, or its screen slept.",
     "Move closer to the Wi-Fi router, check Wi-Fi is on, then reload the page.",
-    "Timing carries on and nothing is lost – the timing computer keeps everything."]],
+    "Timing carries on and nothing is lost – the Pi keeps everything."]],
   ["An official is waiting for access","Their phone shows a 3-digit code.",[
-    "On the timing computer: System › Today. Their name and code are at the top.",
+    "At the timing desk: System – their name and code are at the top.",
     "Check the code matches their phone, then tap their job (Starter, Marshal or Admin).",
     "Declined or timed out? They tap Officials and ask again. Access ends when the event is closed."]],
   ["A screen keeps going to sleep","",[
@@ -6830,7 +6697,6 @@ const TROUBLE=[
     "Once the circuit is closed again, STOP clears by itself within a second."],1],
   ["Timing box not connected","\"Timing box not connected\" at the top of the Race tab.",[
     "Check the USB cable at both ends.",
-    "Close Thonny if it's open – only one program can use the timing box at a time.",
     "Unplug the USB cable, wait 5 seconds, plug it back in. The app finds the box by itself.",
     "Try another USB port. Still not? Close the app window and start the app again."],true],
   ["Two buttons \"went off together\"","A red fault in the button test, e.g. Lane 1 and Lane 2 under 1 ms apart.",[
@@ -6867,12 +6733,12 @@ const TROUBLE=[
     "SET ran out after 60 seconds – press SET again."]],
   ["A time or place is wrong","",[
     "Results tab › open the race › tap the crew: accept a press, move a place, DQ or DNF.",
-    "Edit also shows each finish on the computer's clock, to match against video.",
+    "Edit also shows each finish on the Pi's clock, to match against video.",
     "Undo ALL changes (whole race) puts it back exactly as the timing box recorded it."]]]],
  ["Laptop and app",[
-  ["The app isn't running","The page won't load on the timing computer.",[
-    "Double-click IRB_start.bat in the IRB_timing folder (or your IRB timing shortcut).",
-    "Results and settings are saved on the computer – it carries on where it left off."]],
+  ["The app isn't running","The page won't load on any phone or the Pi's screen.",[
+    "Switch the Pi off at the wall, wait 10 seconds and switch it back on. The app starts by itself in about a minute.",
+    "Results and settings are saved on the Pi – it carries on where it left off."]],
   ["\"Open File – Security Warning\" when starting","",[
     "Untick \"Always ask before opening this file\", then Run. It won't ask again."]],
   ["The app seems frozen, or an update says \"Already updating\"","",[
@@ -6913,12 +6779,6 @@ function troublePages(top){ return `<div class="guide">${top||""}<h1>Troubleshoo
 function printTrouble(){ let p=$("printcard"); if(!p){ p=document.createElement("div"); p.id="printcard"; document.body.appendChild(p); }
   const b=(st&&st.brand)||{}; p.innerHTML=troublePages(`<div class="gtop">${b.logo?`<img src="/logo?v=${b.logo}" alt="">`:""}<span>${esc(b.club||"IRB Racing")}${b.event?" · "+esc(b.event):""}</span></div>`);
   try{ window.print(); }catch(e){ toast("Printing isn't available here"); } }
-function screensHtml(){ if(!st||!st.official) return "";
-  const a=(href,t)=>`<a class="btn sm" href="${href}" target="_blank" style="text-decoration:none" onclick="closeSheet()">${t}</a>`;
-  return `<h2 style="margin-top:14px">Screens and printouts</h2><p class="mute" style="margin:0 0 6px">Read-only screens – open them on a TV, laptop or tablet. No login needed.</p>
-    <div class="row" style="margin-top:0">${a("/#board","Results screen")}${a("/#marshalling","Marshalling screen")}${a("/#team","Team Manager")}
-    ${st.role==="admin"?`<button class="btn sm" onclick="closeSheet();goTab('marshal')">Marshal screen</button>`:""}
-    ${st.role==="master"?`<button class="btn sm" onclick="closeSheet();printGuides()">Print role guides</button>`:""}</div>`; }
 function helpFixes(q){ q=(q||"").trim().toLowerCase(); const w=q.split(/\s+/).filter(Boolean);
   const L=FIXES.filter(([a,b])=>w.every(x=>(a+" "+b).toLowerCase().includes(x)));
   return L.length?L.map(([a,b])=>`<details class="fix"><summary>${esc(a)}</summary><p>${esc(hsFix(b))}</p></details>`).join(""):`<p class="mute">Nothing found – try one word, like wifi, battery or button.</p>`; }
@@ -6952,7 +6812,7 @@ function powerOkLine(){ const b=st.batt, p=st.pi_temp, w=st.pwr, x=[];
   return x.length?x.join(" · "):"No readings"; }
 function dayChecks(){
   const pg=st.program||{}, lt=st.last_test, c=[];
-  c.push({ok:st.connected&&!st.faults.length,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into this computer":st.faults.length?"Check wiring: "+st.faults.join(", "):"Connected · wiring OK",home:"Timing box and buttons"});
+  c.push({ok:st.connected&&!st.faults.length,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into the Pi":st.faults.length?"Check wiring: "+st.faults.join(", "):"Connected · wiring OK",home:"Timing box and buttons"});
   { const e=st.estop||{};
     c.push({ok:!!(st.connected&&e.req&&!e.on),label:"Emergency stop",hint:!st.connected?"Waiting for the timing box":!e.req?"Update the timing box program to v3.12 – the emergency stop is required to race"
       :e.on?"STOP – pressed or not connected. Twist to release, or check GP28 (pin 34) to GND":"Connected and released",btn:st.connected&&!e.req?"Updates":"",act:"sysGo('upd')",home:"Timing box and buttons"}); }
@@ -6972,19 +6832,6 @@ function dayChecks(){
 }
 function dayReady(){ return dayChecks().filter(x=>!x.opt).every(x=>x.ok); }
 function racedToday(){ return !!(st.results||Object.keys(st.raced||{}).length); }
-let dayOpen=null;
-function dayCard(){
-  const c=dayChecks(), need=c.filter(x=>!x.opt), ready=need.every(x=>x.ok), open=dayOpen==null?!(ready&&racedToday()):dayOpen;
-  if(!open) return `<div class="card"><div class="row" style="margin:0;align-items:center;justify-content:space-between"><h2 style="margin:0"><span class="tick">✓</span> Start-of-day checks done</h2>
-    <span class="row" style="margin:0">${st.has_test&&st.connected&&(st.state==="IDLE"||st.state==="DONE")?`<button class="btn sm" onclick="cmd('test on')">Button test</button>`:""}<button class="btn sm" onclick="dayOpen=true;lastKey='';render()">Show</button></span></div></div>`;
-  let h=`<div class="card"><h2>Start of day</h2>`;
-  for(const x of c) h+=`<div class="chk1 ${x.ok?"ok":""} ${x.opt?"opt":""}"><span class="mk">${x.ok?"✓":x.opt?"–":"!"}</span>
-    <span class="tx">${esc(x.label)}${x.opt?" <span class='mute' style='font-weight:500'>(optional)</span>":""}<small>${esc(x.hint)}</small></span>
-    ${x.btn&&!x.ok?`<button class="btn sm" onclick="${x.act}">${x.btn}</button>`:""}</div>`;
-  h+=ready?`<div class="ready">Ready to race ✓</div>`:`<div class="notready">${need.filter(x=>!x.ok).length} thing${need.filter(x=>!x.ok).length===1?"":"s"} to do before racing</div>`;
-  if(ready&&racedToday()) h+=`<div class="row"><button class="btn sm" onclick="dayOpen=false;lastKey='';render()">Hide</button></div>`;
-  return h+`</div>`;
-}
 // ---------- the one next thing to do ----------
 function nextStep(){
   if(!st||linkDown) return null;
@@ -6998,7 +6845,7 @@ function nextStep(){
     const ck=mUp.checkin[nx.heat_id]||{}, left=mLanes(nx).filter(([l])=>!ck[l]).length;
     return {text:late?`Send patients: Heat ${nx.no} · ${nx.div}`:left?`Check in patients: Heat ${nx.no} · ${left} to come`:`All here – send Heat ${nx.no} when it's time`,tab:"marshal",btn:"Heat "+nx.no,act:`mSel='${nx.heat_id}';mPicked=true`,same:mSel===nx.heat_id};
   }
-  if(!st.connected) return {text:"Timing box not connected – plug its USB cable into this computer",tab:"system",btn:"System"};
+  if(!st.connected) return {text:"Timing box not connected – plug its USB cable into the Pi",tab:"system",btn:"System"};
   if(role==="master"&&st.setup_done===false&&s!=="ARMED"&&s!=="RACING"&&!st.test){ const w=wizSteps(); return {text:`Get started – ${w.filter(x=>x.ok).length} of ${w.length} steps done`,tab:"race",btn:"Get started"}; }
   if(role==="master"&&st.access&&st.access.requests.length) return {text:`${st.access.requests[0].name} is waiting for access${st.access.requests.length>1?" (+"+(st.access.requests.length-1)+" more)":""}`,tab:"system",btn:"Approve",act:"sysView='today'"};
   if(s==="RACING") return st.can_start?{text:"Racing – press FINISH when every crew is in",tab:"race",btn:"Race",dup:true}:{text:"Race in progress",calm:true};
@@ -7129,12 +6976,12 @@ async function reloadDraw(){
   try{ const r=await fetch("/api/draw/load",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({url:"https://www.liveheats.com/events/"+st.draw.id})}); const j=await r.json();
     if(j.result==="ok"){ drawData=null; toast("Draw updated"); } else toast(j.result);
-  }catch(e){ toast("No link to the timing computer"); }
+  }catch(e){ toast("No link to the timing Pi"); }
   lastKey=""; render();
 }
 async function getDraw(){
   if(!drawData||drawData.loaded_at!==((st.draw&&st.draw.loaded_at)+"/"+(st.program&&st.program.ver))){
-    try{ drawData=await (await fetch("/api/draw")).json(); }catch(e){ toast("No link to the timing computer"); return null; } }
+    try{ drawData=await (await fetch("/api/draw")).json(); }catch(e){ toast("No link to the timing Pi"); return null; } }
   return drawData;
 }
 let pickDiv=null;
@@ -7181,7 +7028,7 @@ function openLoad(){
     try{ const r=await fetch("/api/draw/load",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({url:$("lhurl").value})}); const j=await r.json();
       if(j.result==="ok"){ drawData=null; pickDiv=null; closeSheet(); toast("Draw loaded"); } else { $("lhmsg").textContent=j.result; }
-    }catch(e){ $("lhmsg").textContent="No link to the timing computer"; }
+    }catch(e){ $("lhmsg").textContent="No link to the timing Pi"; }
     $("lhgo").disabled=false; };
 }
 async function startCmd(c,expect){ if(startBusy) return; startBusy=true;
@@ -7290,9 +7137,6 @@ function earlierCard(){ const u=((st&&st.unconfirmed)||[]).slice().sort((a,b)=>a
       On the Results tab you can check, confirm and tick off each one in LiveHeats in one go.</p>
     <button class="btn pri" style="width:100%" onclick="entGo(${u[0]})">Catch up – Race ${u[0]}${u.length>1?" first":""} ›</button></div>`; }
 async function entGo(race){ histAt=0; await loadHist(); const i=queue.findIndex(x=>x.race===race); if(i>=0) entIdx=i; lastKey=""; goTab("history"); }
-function entShow(race){ const i=queue.findIndex(x=>x.race===race); if(i>=0) entIdx=i; lastKey=""; render(); }
-async function confirmEarlier(race){ const r=await post("/api/confirm",{race:race,who:myName()||"?"}); if(r&&r!=="ok"){ toast(r); return; }
-  toast(`Race ${race} confirmed`); histAt=0; await loadHist(); lastKey=""; render(); }
 function renderResults(){
   const res=st&&st.results&&Object.assign({},st.results,{flags:st.res_flags||{}});
   if(!res){ $("results").innerHTML=`<div class="card"><h2>No results yet</h2><p class="mute">Results show here after FINISH.</p></div>`+earlierCard(); return; }
@@ -7404,7 +7248,7 @@ function hl(x){ return `${x.div} · ${x.round} · Heat ${x.no}`; }
 function hhmm(iso){ try{ const d=new Date(iso); return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }catch(e){ return ""; } }
 async function progDo(data,msg){
   let j; try{ j=await (await fetch("/api/program",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({who:myName()},data))})).json(); }
-  catch(e){ toast("No link to the timing computer"); return; }
+  catch(e){ toast("No link to the timing Pi"); return; }
   if(j.result.startsWith("PATIENTS:")){ closeSheet();
     $("sheetin").innerHTML=`<h2>Patients already out</h2><p>${esc(j.result.slice(9))}</p><p class="mute">Check with the Marshal first.</p>
       <div class="row"><button class="btn red" id="pfgo">Do it anyway</button><button class="btn" onclick="closeSheet()">Cancel</button></div>`;
@@ -7596,7 +7440,7 @@ async function progMsg(data,okText){
   try{ const j=await (await fetch("/api/program",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({who:myName()},data))})).json();
     await loadProg(); drawData=null; lastKey=""; render();
     if(j.result==="ok"||j.result.startsWith("ok:")){ toast(j.result.startsWith("ok:")?j.result.slice(3):okText); return true; }
-    toast(j.result); return false; }catch(e){ toast("No link to the timing computer"); return false; }
+    toast(j.result); return false; }catch(e){ toast("No link to the timing Pi"); return false; }
 }
 let nrRound="Final";
 function openNextRound(){
@@ -7640,7 +7484,7 @@ async function openTemplates(){
 }
 async function progTpl(data,okText){
   try{ const j=await (await fetch("/api/template",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({who:myName()},data))})).json();
-    if(j.result!=="ok"){ toast(j.result); return; } toast(okText); closeSheet(); await loadProg(); drawData=null; lastKey=""; render(); }catch(e){ toast("No link to the timing computer"); }
+    if(j.result!=="ok"){ toast(j.result); return; } toast(okText); closeSheet(); await loadProg(); drawData=null; lastKey=""; render(); }catch(e){ toast("No link to the timing Pi"); }
 }
 let pgDiv=null;
 async function openProgress(){
@@ -7685,7 +7529,6 @@ async function mark(hid,lane,status){
   await loadMarshal(); lastKey=""; render(); }
 function calledAt(hid,l){ const c=((mUp&&mUp.calls)||{})[hid]; return c&&c[String(l)]?c[String(l)].at:""; }
 async function mCall(hid,l){ const r=await post("/api/marshal",{heat:hid,lane:l,call:true}); toast(r==="ok"?"Called – lane "+l+"'s team manager is alerted on their team page":r,3500); await loadMarshal(); lastKey=""; render(); }
-async function mReq(n){ mUp.required=n; lastKey=""; render(); await post("/api/marshal",{required:n}); await loadMarshal(); lastKey=""; render(); }
 async function doSend(hid,on){ mUp.sent=mUp.sent||{}; if(on) mUp.sent[hid]={at:"now",missing:[]}; else delete mUp.sent[hid]; lastKey=""; render();
   await post("/api/marshal",{heat:hid,sent:on}); await loadMarshal(); lastKey=""; render();
   if(on){ mPicked=false; const nx=mUp.heats.find(x=>!(mUp.sent||{})[x.heat_id]); if(nx){ mSel=nx.heat_id; lastKey=""; render(); }
@@ -7727,7 +7570,7 @@ function clubUnlock(){ const c=tmClub();
     <div class="row"><button class="btn pri" id="ccgo">Unlock</button><button class="btn" onclick="closeSheet()">Cancel</button></div><p class="mute" id="ccmsg"></p>`;
   $("sheet").classList.add("on"); $("ccode").focus();
   const go=async()=>{ try{ const j=await (await fetch("/api/club_unlock",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({club:c,code:$("ccode").value.trim()})})).json();
-      if(j.result==="ok"){ closeSheet(); toast(c+" unlocked"); if(st) st.coach=c; lastKey=""; render(); } else $("ccmsg").textContent=j.result; }catch(e){ $("ccmsg").textContent="No link to the timing computer"; } };
+      if(j.result==="ok"){ closeSheet(); toast(c+" unlocked"); if(st) st.coach=c; lastKey=""; render(); } else $("ccmsg").textContent=j.result; }catch(e){ $("ccmsg").textContent="No link to the timing Pi"; } };
   $("ccgo").onclick=go; $("ccode").onkeydown=e=>{ if(e.key==="Enter") go(); }; }
 async function clubLock(){ await post("/api/club_lock",{}); if(st) st.coach=""; toast("Changes locked on this phone"); lastKey=""; render(); }
 // change a crew's roles (team manager with the club code, or officials)
@@ -7817,10 +7660,6 @@ function mbLanes(ht,big){
   return `<div class="mbl">${ln.map(([l,c])=>{ const s=ck[l]||"";
     return `<div class="ml ${s}"><b class="${s==="present"?"st-in":s==="scratched"?"st-out":""}">${l}</b><span class="${s==="scratched"?"":""}"${s==="scratched"?' style="text-decoration:line-through;color:#6b2226"':""}>${esc(c||"Lane "+l)}${big&&pats(ht,l).length?`<em class="mbp"> – ${esc(pats(ht,l).map(shortName).join(", "))}</em>`:""}</span>
       <i class="${s==="present"?"st-in":s==="scratched"?"st-out":"st-none"}">${s==="present"?"✓ HERE":s==="scratched"?"SCRATCHED":""}</i></div>`; }).join("")}</div>`;
-}
-function mbSmall(ht){
-  const ck=(mUp.checkin||{})[ht.heat_id]||{};
-  return `<div class="mbs">${mLanes(ht).map(([l,c])=>{ const s=ck[l]||""; return `<div class="${s}"><b>${l}</b><span>${esc(c||"Lane "+l)}</span>${s==="present"?"<i>✓</i>":s==="scratched"?"<i>✗</i>":""}</div>`; }).join("")}</div>`;
 }
 function renderMBoard(){
   if(!mUp){ $("race").innerHTML=`<p class="mute">Loading…</p>`; return; }
@@ -7971,42 +7810,8 @@ async function entered(race,undo){
   if(!undo) showUndo(`Race ${race} ticked off as entered in LiveHeats`+(queue.length?` – next: Race ${(queue[Math.min(entIdx,queue.length-1)]||{}).race}`:" – all done ✓"), null, ()=>entered(race,true));
 }
 // catching up: confirm and tick off in one tap (the admin/timing desk has just checked the places)
-async function confirmEntered(race){
-  if(entBusy) return; entBusy=true;
-  try{ const r=await post("/api/confirm",{race:race,who:myName()||"?"}); if(r!=="ok"){ return; }
-    await post("/api/entered",{race:race}); histAt=0; await loadHist(); } finally{ entBusy=false; }
-  lastKey=""; render();
-  showUndo(`Race ${race} confirmed and ticked off`+(queue.length?` – next: Race ${(queue[Math.min(entIdx,queue.length-1)]||{}).race}`:" – all done ✓"), null,
-    async()=>{ await post("/api/entered",{race:race,undo:true}); await post("/api/confirm",{race:race,undo:true}); histAt=0; await loadHist(); lastKey=""; render(); });
-}
 let entIdx=0, entBy=(()=>{ try{ return localStorage.getItem("irb_entby")||"place"; }catch(e){ return "place"; } })();
 const ORD=n=>n+(n%100>=11&&n%100<=13?"th":["th","st","nd","rd"][n%10]||"th");
-function entryCard(){
-  let h=`<div class="card ent"><h2>To enter in LiveHeats${queue.length?` <span class="badge">${queue.length}</span>`:""}</h2>`;
-  if(!queue.length) return h+`<p class="mute">All finished races are entered. ✓</p></div>`;
-  if(entIdx>=queue.length) entIdx=queue.length-1;
-  const r=queue[entIdx], ties=drawList(r), dq=(r.flags||{}).dq||{};
-  h+=`<div class="entnav"><button class="btn sm" ${entIdx?"":"disabled"} onclick="entIdx--;lastKey='';render()">‹</button>
-    <span>Race ${r.race} · ${entIdx+1} of ${queue.length}</span><button class="btn sm" ${entIdx<queue.length-1?"":"disabled"} onclick="entIdx++;lastKey='';render()">›</button></div>`;
-  h+=`<div class="enthd">${r.heat?`<div class="entdiv">${esc(r.heat.div)}</div><div class="entrnd">${esc(r.heat.round)} · Heat ${r.heat.no}</div>`:`<div class="entdiv">Race ${r.race}</div><div class="mute">No heat was chosen for this race</div>`}</div>`;
-  h+=`<div style="margin:6px 0">${raceStatus(r.confirmed,false)}</div>`;
-  const canConf=st.role==="master"||st.role==="admin", cur=st.results&&st.results.race===r.race&&st.state==="DONE";
-  if(!r.confirmed) h+=`<div class="warn" style="margin:8px 0">Not confirmed yet – check the places${cur?` (to change a lane, use <a href="#" onclick="goTab('results');return false">Edit on the Confirm tab</a>)`:""}.</div>`;
-  h+=`<div class="row" style="margin:8px 0 4px;align-items:center"><span class="mute">Order:</span>${[["place","By place"],["lane","By lane"]].map(([k,n])=>
-    `<button class="btn sm ${entBy===k?"pri":""}" onclick="entBy='${k}';try{localStorage.setItem('irb_entby','${k}')}catch(e){};lastKey='';render()">${n}</button>`).join("")}</div>`;
-  const rows=r.rows.slice().sort(entBy==="lane"?(a,b)=>a.lane-b.lane:(a,b)=>(a.place||99)-(b.place||99)||a.lane-b.lane);
-  h+=`<div class="entt">${rows.map(x=>{ const st2=x.place?"":x.status==="DQ"?"DQ"+(dq[String(x.lane)]?" "+dq[String(x.lane)]:""):x.status==="DNF"?"DNF":x.status==="INCOMPLETE"?"Didn't finish":x.status||"No finish";
-      const pl=`<span class="ep">${x.place?(ties.includes(x.lane)?"=":"")+ORD(x.place):esc(st2)}</span>`, ln=`<span class="el">Lane ${x.lane}</span>`;
-      return `<div class="er ${x.place?"":"out"}">${entBy==="lane"?ln+pl:pl+ln}<span class="ec">${esc(crewOf(r.heat,x.lane)||"–")}${x.place&&x.t_us!=null?`<small>${ft(x.t_us)}</small>`:""}</span></div>`; }).join("")}</div>`;
-  if(r.rows.some(x=>!x.place&&x.status==="INCOMPLETE")) h+=`<p class="mute" style="margin:6px 0 0">"Didn't finish" = not all legs were recorded. Check with the finish judges before entering.</p>`;
-  const lh=st.draw?`<a class="btn" href="https://liveheats.com/events/${esc(st.draw.id)}" target="_blank" rel="noopener" style="text-decoration:none">Open LiveHeats</a>`:"";
-  h+=!r.confirmed&&canConf
-    ?`<div class="row"><button class="btn pri entbtn" onclick="confirmEntered(${r.race})">Confirm + entered in LiveHeats ✓</button>${lh}</div>
-      <div class="row" style="margin-top:4px"><button class="btn sm" onclick="confirmEarlier(${r.race})">Confirm only – enter in LiveHeats later</button></div>`
-    :`<div class="row"><button class="btn pri entbtn" onclick="entered(${r.race})">Entered in LiveHeats ✓</button>${lh}</div>`;
-  if(queue.length>1) h+=`<p class="mute" style="margin:8px 0 0;font-size:14px">Oldest first. After each tap the next race shows here.</p>`;
-  return h+`</div>`;
-}
 // ---------- Results: every finished race goes Finished -> Confirmed -> In LiveHeats, in one list ----------
 let rView=null, rDoneOpen=false, rBy=(()=>{ try{ return localStorage.getItem("irb_entby")||"place"; }catch(e){ return "place"; } })();
 let rFilter=(()=>{ try{ return localStorage.getItem("irb_rfilter")||"all"; }catch(e){ return "all"; } })();
@@ -8221,7 +8026,7 @@ function officialsCard(){
   return h;
 }
 async function offDo(d,ok){ try{ const j=await (await fetch("/api/officials",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json();
-  toast(j.result==="ok"?ok:j.result); }catch(e){ toast("No link to the timing computer"); } lastKey=""; }
+  toast(j.result==="ok"?ok:j.result); }catch(e){ toast("No link to the timing Pi"); } lastKey=""; }
 function approve(id,l){ const c=$("rem_"+id); offDo({approve:id,role:l,remember:!!(c&&c.checked)},"Approved as "+ROLE_NAME[l]); }
 function offSheet(id){ const o=st.access.officials.find(x=>x.id===id); if(!o) return;
   $("sheetin").innerHTML=`<h2>${esc(o.name)}</h2><p class="mute">Now: ${ROLE_NAME[o.role]}. Changes take effect on their phone straight away.</p>
@@ -8233,7 +8038,7 @@ function askClose(){
   const q=st.queue_n||0;
   $("sheetin").innerHTML=`<h2>Close the event?</h2><p>Everyone's access ends now – ${st.access.officials.length} official${st.access.officials.length===1?"":"s"}. Remembered names are kept for next time.</p>
     ${q?`<p class="warn">${q} race${q===1?" is":"s are"} not ticked off as entered in LiveHeats yet (Results tab).</p>`:""}
-    <p class="mute">Results are saved on this computer. A USB backup is made after every race if a stick with an IRB_backup folder is plugged in.</p>
+    <p class="mute">Results are saved on the Pi. A USB backup is made after every race if a stick with an IRB_backup folder is plugged in.</p>
     <div class="row"><button class="btn red" onclick="closeSheet();offDo({close:true},'Event closed – all access removed')">Yes, close the event</button><button class="btn" onclick="closeSheet()">Cancel</button></div>`;
   $("sheet").classList.add("on"); }
 // ---------- QR codes ----------
@@ -8391,7 +8196,7 @@ function openRequest(){
   $("sheet").classList.add("on"); $("rqname").focus();
   $("rqgo").onclick=async()=>{ const n=$("rqname").value.trim(); try{ const j=await (await fetch("/api/request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n})})).json();
     if(j.result!=="ok"){ $("rqmsg").textContent=j.result; return; } setMyName(n); closeSheet(); location.hash=""; if(st){ st.me={name:n,code:j.code}; } wasWaiting=true; lastKey=""; render(); }
-    catch(e){ $("rqmsg").textContent="No link to the timing computer"; } };
+    catch(e){ $("rqmsg").textContent="No link to the timing Pi"; } };
 }
 function openClaim(){
   $("sheetin").innerHTML=`<h2>Set up the timing desk</h2><p class="mute">Choose a 4–8 digit PIN. This device becomes the timing desk. Anyone else who needs the timing desk will need this PIN – write it down.</p>
@@ -8405,7 +8210,7 @@ function openClaim(){
     if(a!==b){ $("clmsg").textContent="The two PINs don't match"; return; }
     try{ const j=await (await fetch("/api/claim",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:a,name:n||"Timing desk"})})).json();
       if(j.result==="ok"){ if(n) setMyName(n); closeSheet(); toast("PIN set – you're the timing desk"); tabRole=""; justLogged=true; }
-      else $("clmsg").textContent=j.result; }catch(e){ $("clmsg").textContent="No link to the timing computer"; } };
+      else $("clmsg").textContent=j.result; }catch(e){ $("clmsg").textContent="No link to the timing Pi"; } };
 }
 function openUnlock(){
   $("sheetin").innerHTML=`<h2>Timing desk PIN</h2><p class="mute">For the person running the timing desk. Everyone else: use Officials and ask the timing desk.</p>
@@ -8415,7 +8220,7 @@ function openUnlock(){
   $("sheet").classList.add("on"); $("pinin").focus();
   $("pingo").onclick=async()=>{ try{ const j=await (await fetch("/api/unlock",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({pin:$("pinin").value})})).json();
-    if(j.result==="ok"){ closeSheet(); toast("Logged in as "+ROLE_NAME[j.role]); tabRole=""; justLogged=true; } else $("pinmsg").textContent=j.result; }catch(e){ $("pinmsg").textContent="No link to the timing computer"; } };
+    if(j.result==="ok"){ closeSheet(); toast("Logged in as "+ROLE_NAME[j.role]); tabRole=""; justLogged=true; } else $("pinmsg").textContent=j.result; }catch(e){ $("pinmsg").textContent="No link to the timing Pi"; } };
 }
 async function lockDevice(){ await post("/api/lock",{}); wasWaiting=false; if(st) st.me=null; toast(st&&st.role!=="viewer"?"Logged out":"Request cancelled"); tabRole=""; location.hash=""; lastKey=""; render(); }
 // the button test says which lanes are racing: ask when that differs from the lanes in use
@@ -8479,24 +8284,10 @@ function testCard(fs){
 }
 let prevCounts={};
 let sysView="today", updBusy=false;
-function updateCard(){
-  const u=st.update, racing=st.state==="ARMED"||st.state==="RACING";
-  let h=`<div class="card"><h2>Updates</h2><p style="margin:0 0 6px">This computer has <b>v${esc(u.current)}</b>.</p>`;
-  if(u.newer) h+=`<div class="req" style="border-color:var(--blue);background:#e3edf9"><b style="font-size:19px">New version v${esc(u.latest)} available</b>
-      ${u.notes.length?`<ul style="margin:6px 0 0;padding-left:20px">${u.notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`:""}</div>`;
-  else if(u.latest) h+=`<p class="ok" style="margin:6px 0">Up to date${u.checked?" – checked "+esc(u.checked):""}.</p>`;
-  if(u.msg) h+=`<p class="warn">${esc(u.msg)}</p>`;
-  if(racing) h+=`<p class="mute">Updates are paused while a race is armed or running.</p>`;
-  h+=`<div class="row">${u.newer?`<button class="btn pri" ${racing||updBusy?"disabled":""} onclick="askUpdate()">Update to v${esc(u.latest)}</button>`:""}
-    <button class="btn" ${updBusy?"disabled":""} onclick="updDo({check:true},'Checked')">Check for updates</button>
-    ${u.prev?`<button class="btn" ${racing||updBusy?"disabled":""} onclick="askRollback()">Go back to ${u.prev==="earlier"?"the previous version":"v"+esc(u.prev)}</button>`:""}</div>
-    <p class="mute" style="margin-bottom:0">Needs internet just while updating. The app restarts by itself in a few seconds – results, settings and officials stay.</p></div>`;
-  return h;
-}
 async function updDo(d,ok){ updBusy=true; lastKey=""; render();
   try{ const j=await (await fetch("/api/update",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json();
     if(j.result==="ok"){ toast(ok); if(d.install||d.rollback) restartWait(); } else toast(j.result); }
-  catch(e){ toast("No link to the timing computer"); }
+  catch(e){ toast("No link to the timing Pi"); }
   updBusy=false; lastKey=""; render(); }
 function askUpdate(){ $("sheetin").innerHTML=`<h2>Update to v${esc(st.update.latest)}?</h2><p>The app downloads the new version, keeps a copy of this one, and restarts in a few seconds. Phones reconnect by themselves.</p>
   <div class="row"><button class="btn pri" onclick="closeSheet();updDo({install:true},'Updating – restarting…')">Yes, update now</button><button class="btn" onclick="closeSheet()">Cancel</button></div>`; $("sheet").classList.add("on"); }
@@ -8584,8 +8375,6 @@ function battCalSheet(){ $("sheetin").innerHTML=`<h2>Calibrate the battery readi
   $("bcalgo").onclick=async()=>{ const r=await post("/api/batt",{cal:$("bcal").value}); closeSheet(); toast(r==="ok"?"Battery calibrated":r,4000); }; }
 function battSet(on){ const go=async()=>{ const r=await post("/api/batt",{on:on}); toast(r==="ok"?(on?"Battery reading on":"Battery reading off"):r,4000); };
   if(on) askYes("Is the battery divider (100k + 10k) wired to GP26 and the battery − joined to GND?",go,"Yes, turn it on",false); else go(); }
-function sysCols(a,b,c){ return `<div class="syscols"><div>${a}</div><div>${b}</div><div>${c}</div></div>`; }
-let advOpen=false;
 function hireSheet(){
   const open=st.owner&&st.owner.open;
   $("sheetin").innerHTML=`<h2>Reset for the next hire?</h2>
@@ -8601,7 +8390,7 @@ function hireSheet(){
     try{ const j=await (await fetch("/api/hire_reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,archive:$("hrarch").checked})})).json();
       if(j.result!=="ok"){ $("hrmsg").textContent=j.result; return; }
       closeSheet(); toast("Kit reset – ready for the next hire",5000); tabRole=""; location.hash=""; setTimeout(()=>location.reload(),1500); }
-    catch(e){ $("hrmsg").textContent="No link to the timing computer"; } };
+    catch(e){ $("hrmsg").textContent="No link to the timing Pi"; } };
 }
 function askNewEvent(){
   const q=st.queue_n||0, unconf=st.state==="DONE"&&st.results&&!st.confirmed&&!st.results.practice;
@@ -8617,7 +8406,7 @@ function askNewEvent(){
   $("evgo").onclick=async()=>{ try{ const j=await (await fetch("/api/new_event",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({name:$("evname").value,keep_draw:$("evkeep").checked})})).json();
     closeSheet(); if(j.result.startsWith("ok:")){ wizOpen=null; joinDone=false; toast("New event started – the last one is saved as "+j.result.slice(3)); hist=[]; queue=[]; histAt=0; drawData=null; await loadProg(); await loadHist(); }
-    else toast(j.result); }catch(e){ toast("No link to the timing computer"); } lastKey=""; render(); };
+    else toast(j.result); }catch(e){ toast("No link to the timing Pi"); } lastKey=""; render(); };
 }
 function brandSheet(){ const b=st.brand||{};
   sheet(`<h2>Club and event</h2><p class="mute">Shown on the Results and Marshalling screens, the home page, the join card and the guides.</p>
@@ -8626,7 +8415,7 @@ function brandSheet(){ const b=st.brand||{};
     <label class="btn">${b.logo?"Change logo":"Add logo"}<input type="file" accept="image/*" style="display:none" onchange="logoPick(this);closeSheet()"></label>
     ${b.logo?`<button class="btn" onclick="brandDo({logo:''},'Logo removed');closeSheet()">Remove logo</button>`:""}<button class="btn" onclick="closeSheet()">Cancel</button></div>`); }
 async function ownDo(d,ok){ try{ const j=await (await fetch("/api/owner",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json();
-  if(j.result==="ok"){ toast(ok); closeSheet(); } else { const m=$("ownmsg"); if(m) m.textContent=j.result; else toast(j.result); } }catch(e){ toast("No link to the timing computer"); } lastKey=""; }
+  if(j.result==="ok"){ toast(ok); closeSheet(); } else { const m=$("ownmsg"); if(m) m.textContent=j.result; else toast(j.result); } }catch(e){ toast("No link to the timing Pi"); } lastKey=""; }
 function ownerSheet(kind){
   sheet(kind==="open"?`<h2>Owner unlock</h2><p class="mute">For the kit owner. Unlocks updates and the kit owner settings for 20 minutes.</p>
       <input type="password" id="ownpin" inputmode="numeric" autocomplete="off" placeholder="Owner PIN"><div class="row"><button class="btn pri" onclick="ownDo({pin:$('ownpin').value},'Unlocked for 20 minutes')">Unlock</button><button class="btn" onclick="closeSheet()">Cancel</button></div><p class="bad" id="ownmsg"></p>`
@@ -8635,8 +8424,8 @@ function ownerSheet(kind){
   setTimeout(()=>{ const i=$("ownpin"); if(i) i.focus(); },50); }
 async function keyDo(v){ try{ const j=await (await fetch("/api/updkey",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:v})})).json();
   if(j.result==="ok"){ toast(v?"Key saved – updates checked":"Key removed"); closeSheet(); } else { const m=$("keymsg"); if(m) m.textContent=j.result; else toast(j.result); } }
-  catch(e){ toast("No link to the timing computer"); } lastKey=""; }
-function keySheet(){ sheet(`<h2>Updates key</h2><p class="mute">A read-only GitHub key, so this computer can download updates from a private repository. Paste it once – it's saved on this computer and left out of problem reports.</p>
+  catch(e){ toast("No link to the timing Pi"); } lastKey=""; }
+function keySheet(){ sheet(`<h2>Updates key</h2><p class="mute">A read-only GitHub key, so the Pi can download updates from a private repository. Paste it once – it's saved on the Piter and left out of problem reports.</p>
     <input type="password" id="keyin" autocomplete="off" placeholder="github_pat_…"><div class="row"><button class="btn pri" onclick="keyDo($('keyin').value.trim())">Save and test</button><button class="btn" onclick="closeSheet()">Cancel</button></div><p class="bad" id="keymsg"></p>`);
   setTimeout(()=>{ const i=$("keyin"); if(i) i.focus(); },50); }
 function kitSheet(){ sheet(`<h2>Hire kit list</h2><p class="mute">One item per line. Printed as a checklist with the role guides.</p>
@@ -8649,11 +8438,11 @@ function packSheet(){ sheet(`<h2>Saved events</h2><p class="mute">Each one saved
 
 // ---------- printed guides: one page per job, plus the hire kit checklist ----------
 const GUIDES=[
-  ["Timing desk","This laptop. You run the day.",[
-    "Turn on the Wi-Fi router. Plug the timing box into this laptop. The app opens by itself.",
+  ["Timing desk","The Pi's screen, or a phone or tablet with the timing desk PIN. You run the day.",[
+    "Switch on the kit. The timing box plugs into the Pi by USB and the app starts by itself in about a minute.",
     "Follow Get started on the Race tab: timing box, club name, how heats are run, Wi-Fi, button test (it sets today's lanes), join card.",
     "Officials scan the join card and tap Officials. Their name and a 3-digit code show under System – check the code on their phone, then tap their job.",
-    "Team managers: System › Today › Club codes › Print club codes. Hand each club its slip at check-in – it lets their team manager set Driver, Crew and Patient for their own crews.",
+    "Team managers: System › Officials › Club codes › Print club codes. Hand each club its slip at check-in – it lets their team manager set Driver, Crew and Patient for their own crews.",
     "Watch the blue Next bar at the top. It always shows the next thing to do.",
     "After each race, check it on the Results tab and press Confirm results (or let the Admin do it).",
     "End of day: every race ticked on the Results tab, then System › Event setup › Start a new event. That saves everything.",
@@ -8685,7 +8474,7 @@ const PI_DESK=["Timing desk","Your phone or tablet. You run the day – the Pi s
     "Otherwise: tap Officials › Use the timing desk PIN. You stay logged in until Start new event.",
     "Follow Get started on the Race tab: timing box, club name, how heats are run, button test (it sets today's lanes), join card.",
     "Officials scan the join card and tap Officials. Their name and a 3-digit code show under System – check the code on their phone, then tap their job.",
-    "Team managers: System › Today › Club codes › Print club codes. Hand each club its slip at check-in – it lets their team manager set Driver, Crew and Patient for their own crews.",
+    "Team managers: System › Officials › Club codes › Print club codes. Hand each club its slip at check-in – it lets their team manager set Driver, Crew and Patient for their own crews.",
     "Watch the blue Next bar at the top. After each race, check it on the Results tab and press Confirm results (or let the Admin do it).",
     "End of day: every race ticked on the Results tab, System › Event setup › Start a new event, then System › Kit owner › Power › Power off. When the green light stops, switch off at the wall."]];
 const PI_PIN=["Timing desk PIN","Getting in – and what to do if it's forgotten.",[
@@ -8706,12 +8495,11 @@ function printGuides(){ let p=$("printcard"); if(!p){ p=document.createElement("
       <li>System › Event setup › Start a new event.</li><li>Battery on charge. Everything back in the box.</li></ol></div>`+troublePages(top);
   try{ window.print(); }catch(e){ toast("Printing isn't available here"); } }
 // ================= System tab: Ready to race · Screens and QR codes · Event · Kit owner =================
-let sysPage=null, kitOpen=false, sysQ="", readyOpen=null, sysPages={};
+let sysPage=null, sysQ="", sysPages={};
 function sysFind(n){ for(const [id,p] of Object.entries(sysPages||{})) if(p.h&&p.h.includes('class="sn">'+n)){ sysGo(id); return id; } return null; }   // open the page that holds a setting
 function sysGo(p){ sysPage=p; sysQ=""; lastKey=""; render(); try{ window.scrollTo(0,0); }catch(e){} }
 // anything wrong anywhere on the kit shows in Ready to race, with the button to fix it. soft = worth knowing, not a problem
 function kitIssues(){ const I=[], u=st.update||{}, pu=st.pico_upd||{};
-  if(st.firewall&&st.firewall.state===false) I.push({label:"Windows is blocking phones",hint:"Phones can't open the app",btn:"Open",act:"sysGo('net')"});
   if(st.power&&st.power.pi&&st.access&&!st.access.master_pin) I.push({label:"Timing desk PIN not set",hint:"The first phone to open the app will be asked to choose one",btn:"Open",act:"sysGo('officials')"});
   if(u.newer) I.push({soft:true,label:"Update ready",hint:"Timing app v"+u.latest,btn:"Open",act:"sysGo('upd')"});
   else if(pu.newer&&st.connected) I.push({soft:true,label:"Update ready",hint:"Timing box program v"+pu.latest,btn:"Open",act:"sysGo('upd')"});
@@ -8737,15 +8525,6 @@ function readyCard(master,test){
   if(!master&&st.role!=="starter") h+=`<p class="mute" style="margin:8px 0 0;font-size:14px">The timing desk looks after these.</p>`;
   return h+`</div>`; }
 function appBase(){ return (((st.join||{}).url)||location.origin).replace(/#.*$/,"").replace(/\/+$/,""); }
-function screensCard(master){
-  const b=appBase(), r=(icon,t,act)=>`<div class="scrow"><span class="sci" aria-hidden="true">${icon}</span><span class="scn">${t}</span><span class="scb">${act}</span></div>`;
-  const qo=(h,t)=>`<button class="btn sm" onclick="qrSheet('${b}/${h}','${t}')">QR</button><a class="btn sm" href="/${h}" target="_blank" style="text-decoration:none">Open</a>`;
-  let h=`<div class="card"><h2>Screens and QR codes</h2>`;
-  h+=r("⌗","Join card",`<button class="btn sm" onclick="joinSheet()">QR</button>`);
-  h+=r("▭","Results screen",qo("#board","Results screen"));
-  if(!isBasic()){ h+=r("⚑","Marshalling screen",qo("#marshalling","Marshalling screen")); h+=r("☺","Team Manager",qo("#team","Team Manager")); }
-  if(master&&!isBasic()) h+=r("⎙","Print role guides",`<button class="btn sm" onclick="printGuides()">Print</button>`);
-  return h+`</div>`; }
 // Screens and QR codes: the same rows in the desk's folder and on officials' phones (who don't print the guides)
 function screensRows(row,master){ let h="";
   const qb=appBase(), qo=(hh,t)=>`<button class="btn" onclick="qrSheet('${qb}/${hh}','${t}')">QR</button><a class="btn" href="/${hh}" target="_blank" style="text-decoration:none">Open</a>`;
@@ -8761,27 +8540,10 @@ function qrSheet(url,title){ $("sheetin").innerHTML=`<h2>${esc(title)}</h2><p cl
 function joinSheet(){ const j=st.join||{};
   $("sheetin").innerHTML=`<h2>Join card</h2>${j.ssid?"":`<p class="warn" style="margin-top:0">${st.role==="master"?"Add the Wi-Fi name and password (Kit owner › Wi-Fi) to put a Wi-Fi code on the card.":"Ask the timing desk to add the Wi-Fi for the Wi-Fi code."}</p>`}
     ${joinCodes(200)}<div class="row"><button class="btn pri" onclick="downloadCard()">Download</button><button class="btn" onclick="printCard()">Print</button><button class="btn" onclick="closeSheet()">Close</button></div>`; $("sheet").classList.add("on"); }
-function eventCard(P,racing){
-  const b=st.brand||{}, r=(n,v,act,extra)=>`<button class="erow" onclick="${act}"><span class="en">${n}</span><span class="ev">${v}</span><span class="cv">›</span></button>`;
-  let h=`<div class="card ecard"><h2>Event</h2>`;
-  h+=r("Club and event",esc(b.club?b.club+(b.event?" · "+b.event:""):"Not set"),"brandSheet()");
-  h+=`<div class="erow nob"><span class="en">Mode</span><span class="ev">${isBasic()?"Basic":"Full"}</span><button class="btn sm" ${racing?"disabled":""} onclick="setMode('${isBasic()?"full":"basic"}')">Switch to ${isBasic()?"Full":"Basic"}</button></div>`;
-  h+=r("Lanes",st.lanes.length&&st.fw?st.lanes.length+" lanes":"–",racing||st.test?"toast('Change lanes between races')":"lanesSheet()");
-  if(P.venue.h) h+=r("Venue and weather",esc(P.venue.s),"sysGo('venue')");
-  if(P.officials.h&&!isBasic()) h+=r("Officials",esc(P.officials.s),"sysGo('officials')");
-  if(P.clubs.h) h+=r("Club codes",esc(P.clubs.s),"sysGo('clubs')");
-  if(!isBasic()) h+=`<div class="erow nob"><span class="en">Practice <span class="mute" style="font-weight:500">(results not saved)</span></span><span class="ev ${st.practice?"bad":""}">${st.practice?"On":"Off"}</span><button class="btn sm ${st.practice?"pri":""}" onclick="post('/api/practice',{on:${!st.practice}})">${st.practice?"Turn off":"Turn on"}</button></div>`;
-  h+=r(`<span class="mute">Start a new event</span>`,(st.past_events||[]).length?"Last: "+esc(st.past_events[0]):"",racing?"toast('Finish the race first')":"askNewEvent()");
-  return h+`</div>`; }
 const FOLDER_ICON={event:"⚑",race:"⏱",box:"▣",venue:"☀",officials:"☺",screens:"⌗",net:"≋",power:"⚡",results:"⇩",email:"✉",upd:"↻",owner:"⚿"};
 function folderList(P,g,title){ let h=`<div class="card flist"><div class="fhead">${esc(title)}</div>`;
   for(const [id,p] of Object.entries(P)){ if(p.g!==g||!p.h) continue;
     h+=`<button class="frow" onclick="sysGo('${id}')"><span class="fic" aria-hidden="true">${FOLDER_ICON[id]||"›"}</span><span class="fn">${esc(p.t)}<small>${esc(p.s||"")}</small></span><span class="cv">›</span></button>`; }
-  return h+`</div>`; }
-function kitCard(P){
-  let h=`<div class="card kcard"><button class="khead" onclick="kitOpen=!kitOpen;lastKey='';render()"><span class="kic" aria-hidden="true">${kitOpen?"▾":"▸"}</span><span><b>Kit owner</b><small>Updates, Wi-Fi, backup, power, hire</small></span></button>`;
-  if(kitOpen) for(const id of ["box","upd","net","results","power","owner","adv"]){ const p=P[id]; if(!p.h) continue;
-    h+=`<button class="erow" onclick="sysGo('${id}')"><span class="en">${esc(p.t)}</span><span class="ev">${esc(p.s||"")}</span><span class="cv">›</span></button>`; }
   return h+`</div>`; }
 // ---------- one search for settings and fixes ----------
 function sysIndex(){ const out=[], P=sysPages||{};
@@ -8885,13 +8647,13 @@ function reportSheet(tm){
   $("sheet").classList.add("on");
   $("rpsend").onclick=async()=>{ $("rpsend").disabled=true;
     let who=""; if(tm){ try{ who="Team Manager"+(localStorage.getItem("irb_club")?" – "+localStorage.getItem("irb_club"):""); }catch(e){ who="Team Manager"; } }
-    let j; try{ j=await (await fetch("/api/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note:$("rpn").value.slice(0,1000),who:who,name:myName()})})).json(); }catch(e){ j={result:"No link to the timing computer"}; }
+    let j; try{ j=await (await fetch("/api/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note:$("rpn").value.slice(0,1000),who:who,name:myName()})})).json(); }catch(e){ j={result:"No link to the timing Pi"}; }
     if(j.result!=="sent"&&j.result!=="queued"&&j.result!=="held"){ $("rpmsg").textContent=j.result; $("rpsend").disabled=false; return; }
     closeSheet(); toast(j.result==="sent"?"Sent to the kit owner ✓":j.result==="held"?"Saved ✓ – it goes to the kit owner with the next batch of reports":"Saved – it sends when the kit next has internet",5000); }; }
 function renderSystem(){
   if(!st){ $("system").innerHTML=""; return; }
   const master=st.role==="master";
-  if(sysView&&sysView!=="today"){ if(sysView==="setup") kitOpen=true; else sysPage=sysView; sysView="today"; }   // old links: "setup" opens the Kit owner folder
+  if(sysView&&sysView!=="today"){ if(sysView!=="setup") sysPage=sysView; sysView="today"; }   // a link straight to a folder
   if(!master) sysPage=null;
   const qf=document.activeElement&&document.activeElement.id==="sysq"?document.activeElement.selectionStart:null;
   const items=st.lanes.map(l=>"Lane "+l).concat(["SET","GO"]);
@@ -8899,7 +8661,7 @@ function renderSystem(){
   const box=`<div class="card"><h2>Timing box</h2>${st.connected?`<p class="ok" style="margin:0">Connected</p>
       ${st.faults.length?`<table style="margin-top:6px">${items.map(i=>`<tr><td>${i}</td><td class="${st.faults.includes(i)?"bad":"ok"}">${st.faults.includes(i)?"FAULT – open circuit or held":"OK"}</td></tr>`).join("")}</table>`
         :`<p class="mute" style="margin:4px 0 0">Wiring OK: ${items.join(", ")}${st.state==="RACING"?" (checked again after the race)":""}. FINISH is checked by the button test.</p>`}`
-      :`<p class="bad" style="margin:0">Not connected – plug the timing box's USB cable into this computer and close Thonny.</p>`}</div>`;
+      :`<p class="bad" style="margin:0">Not connected – plug the timing box's USB cable into the Pi.</p>`}</div>`;
   const test=st.connected&&st.has_test&&(master||st.role==="starter")?testCard():"";
   const batt=healthCard();
   const racing=st.state==="ARMED"||st.state==="RACING";
@@ -8930,7 +8692,7 @@ function renderSystem(){
       G.results+=row("Backup", st.backup?`<span class="${st.backup.ok?"ok":"bad"}">${st.backup.ok?"Copied "+esc(st.backup.at):esc(st.backup.msg)}</span>`:`<span class="mute">USB stick with an <b>IRB_backup</b> folder</span>`,
         master?`<button class="btn" onclick="post('/api/backup',{}).then(()=>toast('Backup done'))">Back up now</button>`:"");
       G.box+=row("Timing box", st.connected?(st.faults.length?`<span class="bad">Wiring fault: ${esc(st.faults.join(", "))}</span>`
-          :`<span class="ok">Connected · wiring OK</span>`):`<span class="bad">Not connected – plug its USB cable into this computer</span>`, "");
+          :`<span class="ok">Connected · wiring OK</span>`):`<span class="bad">Not connected – plug its USB cable into the Pi</span>`, "");
       if(master&&st.connected){ const e=st.estop||{};
         G.box+=row("Emergency stop", e.req?(e.on?`<span class="bad">STOP – pressed or not connected. Twist the button to release, or check its wiring: GP28 (pin 34) to GND, normally-closed contact</span>`
             :`<span class="ok">Always on · all clear</span> <span class="mute">– required to race. Pressing it stops every race, flashes every light and sounds the siren</span>`)
@@ -8940,8 +8702,6 @@ function renderSystem(){
           :`<span class="mute">Not fitted – turn on once a latching E-stop is wired to GP28 (normally-closed contact to GND)</span>`,
           e.cmd&&!e.on&&!e.req?`<button class="btn" ${racing?"disabled":""} onclick="estopFit(${!e.fitted})">${e.fitted?"Not fitted":"It's fitted"}</button>`:""); }
       if(master&&st.pico_upd) G.upd+=picoRow(row,racing,ownLocked);
-      if(master&&st.firewall&&st.firewall.state!=null) G.net+=row("Phones", st.firewall.state?`<span class="ok">Windows lets phones connect</span>`:`<span class="bad">Windows is blocking phones${st.firewall.busy?" – answer Yes on the Windows prompt":""}</span>`,
-        st.firewall.state||st.firewall.busy?"":`<button class="btn pri" onclick="post('/api/firewall',{}).then(()=>toast('Answer Yes on the Windows prompt'))">Allow phones</button>`);
       if(master) G.results+=row("Results to take home", `<span class="mute">Results spreadsheet, program and race log as a zip file</span>`,
         `<a class="btn" href="/event_pack.zip" download>Today</a>${(st.past_events||[]).length?`<button class="btn" onclick="packSheet()">Saved events</button>`:""}`);
       if(master&&st.owner) G.owner+=row("Owner lock", !st.owner.set?`<span class="mute">Off · set an owner PIN before hiring the kit out – it locks updates and the kit owner settings</span>`
@@ -8958,10 +8718,10 @@ function renderSystem(){
       {
         if(master&&st.access&&ownLocked) G.net+=row("App address", `<span class="mute">Locked by the owner</span>`, `<button class="btn" onclick="ownerSheet('open')">Unlock</button>`);
         if(master&&st.access&&!ownLocked) G.net+=row("App address", `<div class="sin"><input type="text" id="waddr" value="${esc(a.net.addr)}" placeholder="${esc(a.auto_url)}"></div>
-            <div class="mute" style="font-size:13px">Empty = ${esc(a.auto_url)} · set it once the router gives this computer a fixed address</div>`,
+            <div class="mute" style="font-size:13px">Empty = ${esc(a.auto_url)} · set it once the router gives the Pi a fixed address</div>`,
             `<button class="btn" onclick="offDo({net:{ssid:a_ssid(),pass:a_pass(),addr:$('waddr').value}},'Saved')">Save</button>`);
         if(master&&st.access) G.people+=row("Timing desk PIN", `<div class="sin"><input type="text" id="mpin" inputmode="numeric" value="${esc(a.master_pin)}" placeholder="off" style="max-width:140px"></div>
-            <div class="mute" style="font-size:13px">Lets a phone or tablet do everything the ${st.power&&st.power.pi?"Pi's own screen":"timing computer"} can · stays unlocked until Close event, New event or a new PIN · empty = off</div>`, `<button class="btn" onclick="offDo({master_pin:$('mpin').value},'Saved')">Save</button>`);
+            <div class="mute" style="font-size:13px">Lets a phone or tablet do everything the Pi's own screen can · stays unlocked until Close event, New event or a new PIN · empty = off</div>`, `<button class="btn" onclick="offDo({master_pin:$('mpin').value},'Saved')">Save</button>`);
         if(st.local||!st.me) G.people+=row("Timing desk name", `<div class="sin"><input type="text" id="myname" value="${esc(myName())}" placeholder="Name or initials" style="max-width:200px"></div>
             <div class="mute" style="font-size:13px">Shown next to changes made at the timing desk</div>`,
           `<button class="btn" onclick="setMyName($('myname').value);toast('Saved');lastKey='';render()">Save</button>`);
@@ -9044,16 +8804,7 @@ function renderSystem(){
   prevCounts=Object.assign({},cnt);
 }
 // ---------- Setup sections: fold away what isn't needed; anything needing attention opens itself ----------
-let secOpen={}; try{ secOpen=JSON.parse(localStorage.getItem("irb_secs")||"{}")||{}; }catch(e){}
-function secIs(id,attn){ if(id==="adv") return advOpen; return id in secOpen?secOpen[id]:(attn||id==="event"); }
-function secToggle(id,attn){ if(id==="adv") advOpen=!advOpen; else { secOpen[id]=!secIs(id,attn); try{ localStorage.setItem("irb_secs",JSON.stringify(secOpen)); }catch(e){} } lastKey=""; render(); }
-function sec(id,title,sum,inner,attn){ if(!inner) return ""; const open=secIs(id,attn);
-  return `<div class="ssec ${open?"open":""} ${attn?"attn":""}" id="sec_${id}"><button class="ssh" onclick="secToggle('${id}',${!!attn})"><span class="sst">${attn?`<span class="sdot"></span>`:""}${esc(title)}</span>
-    <span class="sss">${open?"":esc(sum)}</span><span class="ssa">${open?"▾":"▸"}</span></button>${open?`<div class="ssb">${inner}</div>`:""}</div>`; }
 // ---------- lanes in use (training 2, NZ 6-7, Australia 9-10); the rest are ignored ----------
-function lanesWord(){ const n=st.lanes.length, mx=st.lanes_max||n;
-  if(!st.connected||!st.fw||!n) return `<span class="mute">Waiting for the timing box${st.lanes_use?` · ${st.lanes_use} chosen`:""}</span>`;
-  return `<b>${n} lane${n>1?"s":""} in use</b>${mx>n?`<span class="mute"> of ${mx} wired · lanes ${n+1}–${mx} are ignored</span>`:`<span class="mute"> · all wired lanes</span>`}`; }
 function lanesButtons(){ const mx=st.lanes_max||10, cur=st.lanes_use||st.lanes.length, busy=st.state==="ARMED"||st.state==="RACING"||st.test;
   return `<div class="lanegrid">${Array.from({length:mx},(_,i)=>i+1).map(n=>`<button class="btn ${n===cur?"pri":""}" ${busy?"disabled":""} onclick="setLanes(${n})">${n}</button>`).join("")}</div>
     <p class="mute" style="font-size:14px;margin:6px 0 0">Training often 2 · New Zealand 6–7 · Australia 9–10.${busy?" Change it between races.":""}</p>`; }
@@ -9112,7 +8863,7 @@ function hsSheet(){ const w=st.wifi;
     if(pw&&(pw.length<8||pw.length>63)){ m.style.display="block"; m.textContent="Passwords are 8 to 63 characters"; return; }
     try{ const j=await (await fetch("/api/hotspot",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n,password:pw})})).json();
       if(j.result==="ok"){ closeSheet(); toast(w.mode==="hotspot"&&!(st&&st.local)?"Saved – join "+n+" on this phone":"Hotspot saved: "+n,6000); }
-      else { m.style.display="block"; m.textContent=j.result; } }catch(e){ m.style.display="block"; m.textContent="No link to the timing computer"; } }; }
+      else { m.style.display="block"; m.textContent=j.result; } }catch(e){ m.style.display="block"; m.textContent="No link to the timing Pi"; } }; }
 function hotspotRow(row){ const w=st.wifi;
   return row("Timing hotspot", w.mode==="hotspot"?`<b class="ok">On</b><span class="mute"> · phones join <b>${esc(w.hs_ssid)}</b> · ${esc(hsUrl())} · always on, on the built-in Wi-Fi</span>`
     :`<b class="bad">Off</b><span class="mute"> – restart the Pi (power off and on at the wall) to bring it back</span>`,
@@ -9160,7 +8911,7 @@ function wifiAsk(to,name){ const w=st.wifi;
   askYes(q,async()=>{ const r=await post("/api/wifi",{to,name}); if(r==="ok") wifiGone(to==="hotspot"?w.hs_ssid:name); },"Yes, switch",false); }
 function wifiGone(net){ if(st&&st.local){ toast("Switching to "+net+"…"); return; } $("sheetin").innerHTML=`<h2>Switching to ${esc(net)}…</h2><p>This screen stops updating in a few seconds. Join <b>${esc(net)}</b> on this phone or tablet, then open the app again.</p>
   <div class="row"><button class="btn" onclick="closeSheet()">Close</button></div>`; $("sheet").classList.add("on"); }
-function powerAsk(a){ const off=a==="off", what=st.power.pi?"Pi":"timing computer", un=(st.unconfirmed||[]).length;
+function powerAsk(a){ const off=a==="off", what="Pi", un=(st.unconfirmed||[]).length;
   askYes((off?`Power off the ${what}?`:`Restart the ${what}?`)
       +(un?` ${un} heat${un>1?"s aren't":" isn't"} confirmed yet.`:"")
       +(off?` Today's results and kit report are emailed first (if kit email is set up). Every phone loses the app – to start again, switch the power off and on at the wall.`:` Phones lose the app for about a minute, then reconnect.`),
@@ -9190,13 +8941,13 @@ function pageKey(){
   if(!st) return JSON.stringify([tab,linkDown,tab==="history"?hist:0]);
   const k=[tab,linkDown,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
   k.push(st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
-  if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.firewall,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
+  if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
     st.state==="RACING"&&(st.elapsed||0)<5);
   else if(tab==="results") k.push(st.results);
   else if(tab==="history") k.push(hist,queue,enterAsk,rView,rFilter,rDoneOpen,st.results,st.res_flags,st.confirmed,st.state,innerWidth>=1100);
   else if(tab==="program") k.push(prog,st.program,st.draw,st.heat,st.raced);
   else if(tab==="marshal") k.push(mUp,st.heat,st.race_heat);
-  else k.push(sysPage,kitOpen,sysQ,readyOpen,st.report,st.access&&st.access.requests,st.batt,st.pi_temp,st.box,st.storage,st.backup,st.practice,st.past_events,st.join,st.brand,st.mode,st.loc,wxOpen,sysView,dayOpen,hxOpen,joinOpen,racedToday(),updBusy,advOpen,ltOpen,st.upd_key,st.pico_upd,st.lanes,st.lanes_use,st.lanes_max,st.clubs,st.role_log,st.coach,st.wifi,st.power,st.pwr&&[st.pwr.d10,st.pwr.today,st.pwr.last],st.unconfirmed,st.brand,st.owner,st.firewall,st.events,st.kit,st.setup_done,st.past_events,st.update,st.program&&st.program.mode,st.raced,st.port,st.fw,st.messages,st.app,st.draw,st.access,st.join,st.me,wakeMsg,st.test_count,st.test_last,st.backup,st.batt_old);
+  else k.push(sysPage,sysQ,st.report,st.access&&st.access.requests,st.batt,st.pi_temp,st.box,st.storage,st.backup,st.practice,st.past_events,st.join,st.brand,st.mode,st.loc,wxOpen,sysView,hxOpen,joinOpen,racedToday(),updBusy,ltOpen,st.upd_key,st.pico_upd,st.lanes,st.lanes_use,st.lanes_max,st.clubs,st.role_log,st.coach,st.wifi,st.power,st.pwr&&[st.pwr.d10,st.pwr.today,st.pwr.last],st.unconfirmed,st.brand,st.owner,st.events,st.kit,st.setup_done,st.past_events,st.update,st.program&&st.program.mode,st.raced,st.port,st.fw,st.messages,st.app,st.draw,st.access,st.join,st.me,wakeMsg,st.test_count,st.test_last,st.backup,st.batt_old);
   return JSON.stringify(k);
 }
 function brandBar(){ const b=(st&&st.brand)||{}; if(!b.club&&!b.event&&!b.logo) return "";
@@ -9361,22 +9112,6 @@ poll();
 """
 
 
-def no_quickedit():
-    # Windows: clicking in the black window ("QuickEdit") freezes the app the next time it prints, until a key is
-    # pressed - that stuck an update, and could freeze timing. Turn it off for this window.
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.GetStdHandle(-10)                       # the window's input
-        mode = ctypes.c_uint32()
-        if k.GetConsoleMode(h, ctypes.byref(mode)):
-            k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)   # QuickEdit off (extended flags on)
-    except Exception:
-        pass
-
-
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -9467,7 +9202,6 @@ def watchdog_loop():
 
 
 def main():
-    no_quickedit()
     load_history()
     load_settings()
     load_program()
@@ -9486,7 +9220,6 @@ def main():
             input("Press Enter to close...")
         sys.exit(1)
     threading.Thread(target=update_check, daemon=True).start()       # quietly see if there's a newer version
-    threading.Thread(target=firewall_check, daemon=True).start()     # Windows: can phones get in?
     threading.Thread(target=temp_loop, daemon=True).start()          # Pi temperature (box in the sun)
     loc_load()
     mail_load()
@@ -9499,11 +9232,11 @@ def main():
         threading.Thread(target=wifi_loop, daemon=True).start()
     ip = lan_ip()
     print("IRB officials' app v%s" % APP_VERSION)
-    print("  On this computer:  http://localhost:%d" % HTTP_PORT)
+    print("  On the Pi:  http://localhost:%d" % HTTP_PORT)
     if ip:
         print("  On a tablet/phone on the same Wi-Fi:  http://%s:%d" % (ip, HTTP_PORT))
     print("  Results are saved in:", DATA)
-    print("  Close Thonny so the app can talk to the Pico. Press Ctrl+C here to stop the app.")
+    print("  Press Ctrl+C here to stop the app.")
     threading.Thread(target=serial_loop, daemon=True).start()
     try:
         srv.serve_forever()

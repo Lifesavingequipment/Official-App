@@ -1,83 +1,20 @@
-# IRB Finish Timing - bench test v3.13
-# v3.13: CHANGEOVERS switch (co on / co off, from the app between races; off at power-up). When on, a press
-#        in a race lights the lane 1 s, off 2 s, then on for 10 s ("next driver, go") until the next press.
-#        A press while that go light is on is a changeover ("out"), it turns the light off. A press in the
-#        first 3 s after an arrival is "early" (the light doesn't react - the app decides later). Presses
-#        under 0.5 s apart are one press. Only arrival presses count as legs, so results work as before;
-#        changeover and early presses are sent alongside (outs_us, early_us). Off = exactly as v3.12.
-# v3.12: the EMERGENCY STOP is required - always on, no racing unless GP28 is closed to GND. In the button
-#        test, pressing it is just ticked off (no alarm) so it can be checked every morning.
-# v3.11: the button test listens to every wired lane, so the app can see which lanes are racing today.
-# v3.6: wired for up to 10 lanes; the app chooses how many are in use (lanes N). Lanes not in use are
-#       ignored completely - no cable faults, no lights, not in results. Saved in lanes.txt on the Pico.
-# v3.5: lane 3 for the bench test - button GP7 (pin 10), light GP13 (pin 17).
-# v3.10: box temperature from the Pico's own sensor (ADC 4), sent every 10 s - no wiring.
-# v3.9: battery reading switched on from the app (batt on / batt off) and calibrated to a multimeter
-#       (batt cal 13.28). Saved in batt.txt, so no program edits are needed.
-# v3.8: E-stop after FINISH keeps that race's results open for the officials.
-# v3.7: EMERGENCY STOP on GP28 (latching mushroom button, NC contact to GND). Pressed - or its wire cut -
-#       stops any race (saved as STOPPED, to be re-run), flashes every lane light and pulses the siren
-#       until the button is twisted to release. Off until the app says it's fitted ("estop on").
-# v3.4: the PIN reset needs FINISH and GO held down together for 15 s (one stuck button can't do it).
-# v3.3: hold FINISH for 15 s between races (not in a race or button test) = clear the app's timing desk
-#       PIN, so a kit with a forgotten PIN never needs opening. Three long beeps confirm it.
-# v3.2: lane lights ignore button bounce (one light action per press, 1 s apart) and flash slower.
-# v3.1: lane lights: off between races; a press before the race flashes that light twice (button check);
-#       in the race a counted press turns it on for 10 s, a press while it's on flashes it off then on
-#       for another 10 s. GO: siren and all lights on together for 1 s. FINISH: lights off, 2 beeps.
-# v3.0: "minleg N" command - the app shortens the gap between a crew's presses for practice (1 s),
-#       and puts it back to 15 s for racing. Always starts at 15 s.
-# v2.9: a press only counts if its pin is still open 2 ms after the edge - short electrical
-#       spikes (one lane's wire kicking another's) are ignored. Timing still uses the first edge.
-# v2.8: the app sets the Pico's clock on connect
-#       (clock Y M D h m s), so history dates are right without Thonny. A heartbeat
-#       line every 3 s lets the app spot a dead link. Optional 24 V battery reading
-#       on GP26 through a 100k/10k divider (set BATT_ENABLED = True once wired).
-# v2.7: button test mode (test on / test off): every button just reports itself,
-#       nothing arms or finishes. Dead heats: tie 3 = lane 3 equal place with the
-#       crew ahead (next place skipped, SLSA 2.24). A lane cable that opens during a
-#       race (held open over 2 s) is reported straight away.
-# v2.6: SET and GO can also come from the officials' app (or typed: set / go).
-#       The physical SET and GO buttons work exactly as before.
-#       GO again within 5 s (button, app or typed) = RECALL, as before.
-# v2.5: also sends machine-readable lines starting with @ (JSON) for the
-#       officials' app on the laptop / Pi. Thonny users can ignore them.
-#       Shell: j = send full status to the app.
-# v2.4: race history saved on the Pico (rolling). Every finished race, every
-#       officials' change and every recall is added to hist_NNNN.csv files.
-#       50 races per file, newest 10 files kept (about 500 races); the oldest
-#       file is deleted when full. Nothing is written during a race, so timing
-#       is never disturbed. Download: Thonny > View > Files > right-click > Download.
-#       Shell: log = list history files.
-# v2.3: officials can adjust results after FINISH (type into the shell):
-#       ok 2       accept lane 2 - missed a mid-race press, last press = finish
-#       place 2 3  put lane 2 in 3rd place (no time needed)
-#       dq 2 / dnf 2   disqualify / did not finish
-#       legs 2     set the race to 2 legs (if the automatic count is wrong)
-#       clear 2    remove changes for lane 2   (clear = remove all changes)
-#       p          print results again
-# v2.2: repeat hits inside 15 s re-blink the lane light (confirmation, not counted).
-# v2.1: extended clock - races of any length (no 8.9 min timer limit).
-# Raspberry Pi Pico H, MicroPython
+# IRB Finish Timing - timing box program v3.13 (Raspberry Pi Pico H, MicroPython)
 #
-# v2.0: automatic legs.
-#   SET -> GO -> crews hit their button as many times as the race needs ->
-#   official presses FINISH (hold 1 s). Every hit at least MIN_LEG (15 s) after
-#   that crew's last hit (or after GO) counts as a leg. At FINISH the number of
-#   legs is taken from what most crews did; crews short of it = INCOMPLETE.
-#   SET is locked while a race is running, until FINISH is pressed.
+# Times IRB races and talks to the timing app on the Pi over USB (lines starting with @ are JSON for the app).
+# The version history is in the git log.
 #
-# Works with jumper wires now and the DST-1R4P NPN opto board + NC buttons later.
-#   Jumper test: lanes/SET/GO jumpered to GND = idle. Pull out = hit.
-#   FINISH (pin 6): NOT jumpered at rest. Touch to GND for 1 s = FINISH.
+# A race: SET -> GO -> crews press their lane button as many times as the race needs -> an official holds
+# FINISH for 1 s (or presses Finish race in the app). A press only counts as a leg if it is MIN_LEG (15 s, 1 s in
+# practice) after that crew's last one. At FINISH the number of legs is taken from what most crews did; crews short
+# of it are INCOMPLETE. The emergency stop (GP28, NC to GND) must be closed to race.
 #
 # Pins:
-#   GP2 lane 1, GP3 lane 2, GP4 SET, GP5 GO   (inputs, NC via opto board)
-#   GP6 FINISH                               (input, NO straight to GND)
-#   GP10 siren, GP11 lane 1 light, GP12 lane 2 light (outputs)
+#   Lanes 1-10 buttons: GP2 GP3 GP7 GP8 GP9 GP14 GP15 GP0 GP1 GP16 (NC via the opto board)
+#   Lanes 1-10 lights:  GP11 GP12 GP13 GP17 GP18 GP19 GP20 GP21 GP22 GP27
+#   SET GP4, GO GP5, FINISH GP6 (NO to GND), siren GP10, emergency stop GP28, battery divider GP26 (ADC0)
 #
-# Shell commands (type, then Enter): f = finish race, s = status, h = help, set, go
-#   after FINISH: ok, place, dq, dnf, clear, p  (see v2.3 above)
+# Typed commands over USB, for testing (h = help): set, go, f (finish), s (status), test on/off, lanes N,
+#   and after FINISH: ok, place, dq, dnf, clear, p, tie.
 
 from machine import Pin, ADC, RTC
 import time, sys, uselect, array, micropython, os, json
@@ -129,7 +66,6 @@ GO_PIN = 5
 FINISH_PIN = 6
 SIREN_PIN = 10
 ESTOP_PIN = 28                # emergency stop: NC contact between GP28 and GND (closed = all clear)
-ESTOP_FILE = "estop.txt"      # "1" once the app says an E-stop is fitted
 ESTOP_STEADY_MS = 50          # the E-stop input must read the same this long to change
 ESTOP_FLASH_MS = 250          # lane lights flash on/off this fast while stopped
 ESTOP_SIREN_ON_MS = 1000      # siren pulses 1 s on, 0.5 s off while stopped
@@ -199,14 +135,6 @@ go_in = Pin(GO_PIN, Pin.IN, PULL)
 go_in.irq(handler=make_irq(CODE_GO), trigger=TRIG, hard=True)
 finish_in = Pin(FINISH_PIN, Pin.IN, Pin.PULL_UP)   # pressed = 0
 estop_in = Pin(ESTOP_PIN, Pin.IN, Pin.PULL_UP)     # 0 = circuit closed (all clear), 1 = pressed or wire cut
-
-
-def estop_saved():
-    try:
-        with open(ESTOP_FILE) as fh:
-            return fh.read().strip() == "1"
-    except (OSError, ValueError):
-        return False
 
 
 estop_fitted = True            # v3.12: always on - a kit can't race without its emergency stop
