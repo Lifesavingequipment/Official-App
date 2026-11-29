@@ -1,12 +1,19 @@
 {
- "app": "1.37.0",
+ "app": "1.38.0",
  "pico": "3.13",
- "sha256": "1dd18504e44dfbb4df7a4dca8edc8689e454ed03fcfd77d6eea0f167a7a592d8",
+ "sha256": "588744ddf922268d32ee9a489387ba2890e3c02319320e618192111a43de6d01",
  "files": {
-  "officials_app.py": "1dd18504e44dfbb4df7a4dca8edc8689e454ed03fcfd77d6eea0f167a7a592d8"
+  "officials_app.py": "588744ddf922268d32ee9a489387ba2890e3c02319320e618192111a43de6d01",
+  "web/app.css": "16748e9d0937ac0f53a7ce118289879429b56539bcaab163a2bfc1f6f0692dcd",
+  "web/app.js": "74f34d3b381402f1ea69876b50de5a107f7b6a1311eace9a5ffa8b37b79496a5",
+  "web/awake.mp4": "7f975ee9a493af1fd9d1227216fc998b412f596e0a42cc78426b7d6ee8950357",
+  "web/index.html": "4c2ed7e1b6dba2da691b55b12a374d956b80ba72c0bfa2ff075ae7e8dc77ef49",
+  "web/inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
+  "web/qrcode.js": "a424fda1d41b54645169be5de56c896de720f088ca546a3d470dc4d66d7e069e"
  },
  "pico_sha256": "f2a8d57e6b1e20a408b4ab8e3d201f2180be0891304bf9b35b94dc072102446e",
  "notes": [
-  "Safer updates: every file of a new version is downloaded into a holding folder and checked before anything changes; Go back restores the whole set. Ready for the app to come as several files (next update)"
+  "The app now comes as several files: the server (officials_app.py) and the screens (web/). Nothing changes on screen \u2013 it just makes future changes quicker and safer",
+  "Kits updating from v1.36 or older fetch the screen files by themselves; with no internet the page says so and offers Go back"
  ]
 }

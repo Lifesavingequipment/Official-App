@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>Race Officials</title>
+<link rel="stylesheet" href="/app.css"></head><body>
+<header>
+ <button class="tab on" data-t="race">Race</button>
+ <button class="tab" data-t="history">Results<span id="qbadge"></span></button>
+ <button class="tab" data-t="program">Program<span id="pbadge"></span></button>
+ <button class="tab" data-t="marshal" hidden>Marshal</button>
+ <button class="tab" data-t="system">System<span id="sbadge"></span></button>
+ <button class="qbtn" id="helpbtn" onclick="openHelp()" aria-label="Help for this screen">?</button>
+</header>
+<div id="msgstrip"><div id="nextbar" hidden></div><div id="racewarn" hidden></div></div>
+<main>
+ <section id="race"></section>
+ <section id="results" hidden></section>
+ <section id="program" hidden></section>
+ <section id="marshal" hidden></section>
+ <section id="history" hidden></section>
+ <section id="system" hidden></section>
+</main>
+<div class="sheet" id="sheet"><div class="in" id="sheetin"></div></div>
+<div class="toast" id="toast"></div>
+<div class="undo" id="undo"><span id="undotxt"></span><button class="btn" id="undobtn">Undo</button></div>
+<script src="/qrcode.js"></script>
+<script src="/app.js"></script></body></html>
