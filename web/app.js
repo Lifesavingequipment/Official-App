@@ -943,7 +943,7 @@ let undoT=null;
 function showUndo(text,back,fn){ const u=$("undo"); $("undotxt").textContent=text; u.classList.add("on");
   $("undobtn").onclick=()=>{ u.classList.remove("on"); if(fn) fn(); else cmd(back); };
   clearTimeout(undoT); undoT=setTimeout(()=>u.classList.remove("on"),7000); }
-function closeSheet(){ inetOpen=false; inetPick=null; remOpen=""; $("sheet").classList.remove("on"); }
+function closeSheet(){ inetOpen=false; inetPick=null; remOpen=""; vMapGone(); $("sheet").classList.remove("on"); }
 let yesFn=null;
 function askYes(q,fn,yes,red){ yesFn=fn;
   const m=String(q).match(/^([^?]{1,120}\?)\s+([\s\S]+)$/), t=m?m[1]:q, more=m?m[2]:"";   // the question as the title, the details underneath
@@ -1820,21 +1820,97 @@ function venueSheet(){
     ${st.role==="master"?`<button class="btn" onclick="closeSheet();venueEdit()">Add a venue</button>`:""}<button class="btn" onclick="closeSheet()">Close</button></div>`;
   $("sheet").classList.add("on");
 }
+/* global L */
+// ---------- venue map: tap or drag the pin, search an address, paste a Google Maps link; street or satellite ----------
+let vMap=null, vPin=null, vRing=null, vLayers={}, vTileOk=0, vTileBad=0, lfLoad=null;
+function leafletLoad(){ if(window.L&&window.L.map) return Promise.resolve(); if(lfLoad) return lfLoad;
+  lfLoad=new Promise((ok,bad)=>{ const c=document.createElement("link"); c.rel="stylesheet"; c.href="/leaflet.css"; document.head.appendChild(c);
+    const j=document.createElement("script"); j.src="/leaflet.js"; j.onload=()=>ok(); j.onerror=()=>{ lfLoad=null; bad(); }; document.head.appendChild(j); });
+  return lfLoad; }
+function vMapGone(){ if(vMap){ try{ vMap.remove(); }catch(e){} } vMap=vPin=vRing=null; vLayers={}; }
+function vSatLayers(){ const k=encodeURIComponent(st.sat_key||""), u=x=>`https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service/v1/arcgis/${x}/static/tile/{z}/{y}/{x}?token=${k}`;
+  const o={tileSize:512,zoomOffset:-1,maxZoom:20,maxNativeZoom:19};
+  return L.layerGroup([L.tileLayer(u("imagery"),Object.assign({attribution:'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | Esri, Maxar, Earthstar Geographics, and the GIS User Community'},o)),
+    L.tileLayer(u("imagery/labels"),o)]); }
+function vBase(which){ if(!vMap) return;
+  if(which==="sat"&&!st.sat_key){ vSatAsk(); return; }
+  Object.values(vLayers).forEach(l=>{ if(l) vMap.removeLayer(l); });
+  if(!vLayers[which]) vLayers[which]=which==="sat"?vSatLayers():L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'});
+  vLayers[which].addTo(vMap); (vLayers[which].eachLayer?vLayers[which]:L.layerGroup([vLayers[which]])).eachLayer(l=>{ l.on("tileload",()=>{vTileOk++; vNet();}); l.on("tileerror",()=>{vTileBad++; vNet();}); });
+  $("vstreet").classList.toggle("pri",which!=="sat"); $("vsat").classList.toggle("pri",which==="sat");
+  try{ localStorage.setItem("irb_map",which); }catch(e){} }
+function vNet(){ const t=$("vmaptip"); if(!t) return;
+  t.innerHTML=vTileBad>3&&!vTileOk?`<span class="bad">No internet for the map pictures</span> – search, a Google Maps link, GPS or typing the numbers still work.`
+    :`Tap the map to drop the pin, or drag it. The circle is where GPS picks this venue.`; }
+function vSatAsk(){ $("vres").innerHTML=`<div class="vbox"><b>Satellite view needs a free ArcGIS key</b>
+  <p class="mute" style="margin:4px 0">One-off: make a free ArcGIS Location Platform account (location.arcgis.com) › Developer credentials › New API key, tick <i>Static basemap tiles</i>, and paste the key here. The free tier is plenty, and with pay-as-you-go left off it can't charge you.</p>
+  <div class="row" style="margin:0"><input type="text" id="vsk" autocomplete="off" placeholder="Paste the key" style="flex:1"><button class="btn pri" onclick="vSatSave()">Save</button></div></div>`; }
+async function vSatSave(){ const k=$("vsk").value.trim(); if(!k) return; const r=await post("/api/loc",{keys:{arcgis:k}}); if(r!=="ok"){ toast(r); return; }
+  await poll(); $("vres").innerHTML=""; if(vLayers.sat&&vMap) vMap.removeLayer(vLayers.sat); delete vLayers.sat; vBase("sat"); }
+function vSet(lat,lon,zoom,from){ lat=+(+lat).toFixed(6); lon=+(+lon).toFixed(6); if(!isFinite(lat)||!isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180) return;
+  if(from!=="typed"){ $("vlat").value=lat; $("vlon").value=lon; }
+  if(!vMap) return; const p=[lat,lon], r=Math.max(100,+$("vrad").value||2000);
+  if(!vPin){ vPin=L.marker(p,{draggable:true,icon:L.divIcon({className:"vpin",html:"<div></div>",iconSize:[28,28],iconAnchor:[14,28]})}).addTo(vMap);
+    vPin.on("dragend",()=>{ const q=vPin.getLatLng(); vSet(q.lat,q.lng,null,"drag"); }); vRing=L.circle(p,{radius:r,color:"#0a4f99",weight:2,fillOpacity:.08}).addTo(vMap); }
+  else { vPin.setLatLng(p); vRing.setLatLng(p); vRing.setRadius(r); }
+  if(zoom) vMap.setView(p,zoom); else if(from!=="drag"&&from!=="tap") vMap.panTo(p); }
+async function vSearch(){ const q=$("vq").value.trim(); if(!q) return; $("vres").innerHTML=`<p class="mute">Searching…</p>`;
+  const r=await fetch("/api/geo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({q})}).then(x=>x.json()).catch(()=>({result:"No answer from the Pi"}));
+  if(r.result!=="ok"){ $("vres").innerHTML=`<p class="bad">${esc(r.result)}</p>`; return; }
+  if(!r.places.length){ $("vres").innerHTML=`<p class="mute">Nothing found – try the beach or suburb name.</p>`; return; }
+  window.vPlaces=r.places;
+  $("vres").innerHTML=r.places.map((x,i)=>`<button class="btn vhit" onclick="vPick(${i})">${esc(x.name)}</button>`).join("")+`<p class="mute" style="font-size:12px;margin:2px 0 0">Search by OpenStreetMap Nominatim</p>`; }
+function vPick(i){ const x=(window.vPlaces||[])[i]; if(!x) return; vSet(x.lat,x.lon,16); $("vres").innerHTML="";
+  if(!$("vn").value.trim()) $("vn").value=x.name.split(",")[0].slice(0,60); }
+let vLinkT=0;
+function vLink(){ clearTimeout(vLinkT); vLinkT=setTimeout(async()=>{ const t=$("vlink").value.trim(); if(!t) return; $("vlmsg").textContent="Reading the link…";
+  const r=await fetch("/api/geo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({link:t})}).then(x=>x.json()).catch(()=>({result:"No answer from the Pi"}));
+  if(r.result!=="ok"){ $("vlmsg").innerHTML=`<span class="bad">${esc(r.result)}</span>`; return; }
+  $("vlmsg").innerHTML=`<span class="ok">Pin moved to ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</span>`; vSet(r.lat,r.lon,16);
+  if(r.name&&!$("vn").value.trim()) $("vn").value=r.name.split(",")[0].slice(0,60); },400); }
 function venueEdit(id){
-  const L=st.loc, v=(L.venues||[]).find(x=>x.id===id)||{name:"",lat:"",lon:"",radius:2000}, f=L.fix;
+  const L0=st.loc, v=(L0.venues||[]).find(x=>x.id===id)||{name:"",lat:"",lon:"",radius:2000}, f=L0.fix;
+  vMapGone(); vTileOk=vTileBad=0;
   $("sheetin").innerHTML=`<h2>${id?"Edit venue":"Add a venue"}</h2>
     <label>Name<input id="vn" value="${esc(v.name)}" placeholder="North Kirra SLSC"></label>
+    <div class="row" style="margin:0 0 6px"><input type="text" id="vq" placeholder="Search a beach, club or address" style="flex:1" onkeydown="if(event.key==='Enter')vSearch()"><button class="btn" onclick="vSearch()">Search</button></div>
+    <div id="vres"></div>
+    <div class="vmapw"><div id="vmap"><p class="mute" style="padding:12px">Loading the map…</p></div>
+      <div class="vmapsw"><button class="btn sm" id="vstreet" onclick="vBase('street')">Map</button><button class="btn sm" id="vsat" onclick="vBase('sat')">Satellite</button></div></div>
+    <p class="mute" id="vmaptip" style="font-size:13px;margin:4px 0 8px">Tap the map to drop the pin, or drag it. The circle is where GPS picks this venue.</p>
+    <label>Or paste a Google Maps link <span class="mute">(drop a pin › Share › Copy link)</span><input type="text" id="vlink" placeholder="https://maps.app.goo.gl/…" oninput="vLink()"></label>
+    <p id="vlmsg" class="mute" style="font-size:13px;margin:2px 0 6px"></p>
     <div class="row" style="margin:0"><label style="flex:1">Latitude<input id="vlat" inputmode="decimal" value="${v.lat}" placeholder="-28.1667"></label>
     <label style="flex:1">Longitude<input id="vlon" inputmode="decimal" value="${v.lon}" placeholder="153.5250"></label></div>
     <label>Radius (m) – GPS picks this venue within this distance<input id="vrad" inputmode="numeric" value="${v.radius}"></label>
-    <p class="mute" style="font-size:13px">In Google Maps, long-press the beach and copy the numbers – pasting "lat, lon" into Latitude fills both.</p>
-    <div class="row">${f?`<button class="btn" onclick="$('vlat').value=${f.lat.toFixed(6)};$('vlon').value=${f.lon.toFixed(6)}">Use GPS position</button>`:""}
-    <button class="btn pri" id="vsave">Save</button>${id?`<button class="btn red" onclick="askYes('Delete ${esc(v.name).replace(/'/g,"")}?',()=>post('/api/loc',{delete:'${id}'}).then(closeSheet),'Delete')">Delete</button>`:""}<button class="btn" onclick="closeSheet()">Cancel</button></div><p class="bad" id="vmsg"></p>`;
+    <div class="row">${f?`<button class="btn" onclick="vSet(${f.lat.toFixed(6)},${f.lon.toFixed(6)},16)">Use GPS position</button>`:""}
+    <button class="btn pri" id="vsave">Save</button>${id?`<button class="btn red" data-n="${esc(v.name)}" onclick="askYes('Delete '+this.dataset.n+'?',()=>post('/api/loc',{delete:'${id}'}).then(closeSheet),'Delete')">Delete</button>`:""}<button class="btn" onclick="closeSheet()">Cancel</button></div><p class="bad" id="vmsg"></p>`;
   $("sheet").classList.add("on");
-  $("vlat").addEventListener("input",()=>{ const m=$("vlat").value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/); if(m){ $("vlat").value=m[1]; $("vlon").value=m[2]; } });
+  const typed=()=>{ const a=parseFloat($("vlat").value), b=parseFloat($("vlon").value); if(isFinite(a)&&isFinite(b)) vSet(a,b,null,"typed"); };
+  $("vlat").addEventListener("input",()=>{ const m=$("vlat").value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/); if(m){ $("vlat").value=m[1]; $("vlon").value=m[2]; } typed(); });
+  $("vlon").addEventListener("input",typed);
+  $("vrad").addEventListener("input",()=>{ if(vRing) vRing.setRadius(Math.max(100,+$("vrad").value||2000)); });
   $("vsave").onclick=async()=>{ const r=await post("/api/loc",{save:{id:id||"",name:$("vn").value,lat:$("vlat").value,lon:$("vlon").value,radius:$("vrad").value}});
     if(r!=="ok"){ $("vmsg").textContent=r; return; } closeSheet(); toast("Venue saved"); };
+  leafletLoad().then(()=>{ if(!$("vmap")) return; $("vmap").innerHTML="";
+    const cur=(L0.venues||[]).find(x=>x.id===L0.venue), has=v.lat!==""&&v.lon!=="";
+    const c=has?[v.lat,v.lon]:f?[f.lat,f.lon]:cur?[cur.lat,cur.lon]:[-25.6,134.4];
+    vMap=L.map("vmap",{zoomControl:true}).setView(c,has?15:f||cur?13:4);
+    vMap.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+    let pref="street"; try{ pref=localStorage.getItem("irb_map")||"street"; }catch(e){}
+    vBase(pref==="sat"&&st.sat_key?"sat":"street");
+    vMap.on("click",e=>vSet(e.latlng.lat,e.latlng.lng,null,"tap"));
+    if(has) vSet(v.lat,v.lon,null,"typed");
+    setTimeout(()=>{ if(vMap) vMap.invalidateSize(); },250);
+  }).catch(()=>{ if($("vmap")) $("vmap").innerHTML=`<p class="bad" style="padding:12px">The map didn't load – search, a link or the numbers still work.</p>`; });
 }
+function satKey(){ const k=(st.loc||{}).keys||{};
+  $("sheetin").innerHTML=`<h2>Satellite map key (optional)</h2>
+    <p class="mute">The venue map shows streets for free. For satellite view: make a free ArcGIS Location Platform account (location.arcgis.com) › Developer credentials › New API key, tick <i>Static basemap tiles</i>, and paste the key here. The free tier is plenty, and with pay-as-you-go left off it can't charge you.</p>
+    <label>ArcGIS API key ${k.arcgis?"<span class='ok'>(set)</span>":""}<input id="ks" autocomplete="off" placeholder="${k.arcgis?"leave blank to keep":"paste the key"}"></label>
+    <div class="row"><button class="btn pri" id="kssave">Save</button>${k.arcgis?`<button class="btn" onclick="post('/api/loc',{keys:{arcgis:''}}).then(closeSheet)">Remove</button>`:""}<button class="btn" onclick="closeSheet()">Cancel</button></div>`;
+  $("sheet").classList.add("on");
+  $("kssave").onclick=async()=>{ const t=$("ks").value.trim(); if(!t){ closeSheet(); return; } const r=await post("/api/loc",{keys:{arcgis:t}}); if(r==="ok"){ closeSheet(); toast("Key saved"); } }; }
 function tideKey(){
   const k=(st.loc||{}).keys||{};
   $("sheetin").innerHTML=`<h2>Tide times key (optional)</h2>
@@ -2286,6 +2362,7 @@ function sysSearch(){ const r=$("sysres"), b=$("sysbody"); if(!r) return; r.inne
 function locKitRows(){ const L=st.loc, row=(n,v,b)=>`<div class="srow"><div class="sn">${n}</div><div class="ss">${v}</div><div class="sb">${b||""}</div></div>`;
   return row("GPS",esc(gpsText(L.gps))+(L.gps_msg?`<br><span class="mute">${esc(L.gps_msg)}</span>`:L.gps.state==="none"?`<br><span class="mute">Optional. A USB GPS picks the venue for you and keeps the clock right without internet. Plug it in after setting it up.</span>`:""),
       L.gps.state==="none"?`<button class="btn" onclick="post('/api/loc',{gps_setup:true}).then(()=>toast('Setting up GPS…'))">Set up GPS</button>`:"")
+    +row("Satellite map",L.keys.arcgis?`<span class="ok">Set</span><span class="mute"> · satellite view when adding a venue</span>`:`<span class="mute">Not set – the venue map shows streets only. A free ArcGIS key adds satellite view</span>`,`<button class="btn" onclick="satKey()">${L.keys.arcgis?"Change":"Add"}</button>`)
     +row("Tide key",L.keys.worldtides?`<span class="ok">Set</span><span class="mute"> · proper tide times from WorldTides</span>`:`<span class="mute">Not set – tide times are approximate</span>`,`<button class="btn" onclick="tideKey()">${L.keys.worldtides?"Change":"Add"}</button>`); }
 // ---------- problem reports: emailed to the kit owner, queued until there's internet ----------
 function reportRow(row,ownLocked){ const r=st.report||{}, how=r.web&&r.from?"web helper, Gmail as back-up":r.web?"web helper":"Gmail "+esc(r.from||"");
@@ -2644,7 +2721,7 @@ function remDraw(){ if(!remOpen) return; const r=st.remote, t=r.ts, c=r.pc; let 
       <button class="btn" onclick="closeSheet()">Close</button></div>`;
     else h=`<h2>Remote access – sign in</h2>
       <p class="mute">Tailscale links this kit to your account, so only your phones and laptops can reach it – nothing is opened to the internet. The kit needs internet for this.</p>
-      <label class="mute">Kit name</label><div class="row"><input id="remname" value="${esc(r.name)}" maxlength="40" style="flex:1"><button class="btn" ${r.busy?"disabled":""} onclick="remDo('ts','signin',{name:$('remname').value})">Use</button></div>
+      <label class="mute">Kit name</label><div class="row"><input type="text" id="remname" value="${esc(r.name)}" maxlength="40" style="flex:1"><button class="btn" ${r.busy?"disabled":""} onclick="remDo('ts','signin',{name:$('remname').value})">Use</button></div>
       ${t.url?`<p><b>Scan with your phone</b> (or open the link) and approve the kit with your Tailscale account:</p>
       <div style="text-align:center">${qrSvg(t.url,220)}</div><p style="word-break:break-all"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></p>
       <p class="mute">This page updates by itself once it's approved.</p>`:`<p class="mute">${r.busy?esc(r.busy)+"…":r.msg?esc(r.msg):"Getting the sign-in link…"}</p>`}

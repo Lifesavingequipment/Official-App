@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.40.0"
+APP_VERSION = "1.41.0"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -1080,7 +1080,7 @@ MARINE_URL = os.environ.get("IRB_MARINE_URL", "https://marine-api.open-meteo.com
 TIDES_URL = os.environ.get("IRB_TIDES_URL", "https://www.worldtides.info/api/v3")
 GPSD = os.environ.get("IRB_GPSD", "127.0.0.1:2947")
 LOC = {"venues": [], "venue": None, "how": "", "picked": "", "newspot": False, "fix": None,
-       "keys": {"worldtides": ""}, "gps": {"state": "none"}, "wx": None, "tcache": {}, "tide_calls": 0, "spot": None, "at_spot": False, "msg": "", "wx_msg": "", "gps_msg": "",
+       "keys": {"worldtides": "", "arcgis": ""}, "gps": {"state": "none"}, "wx": None, "tcache": {}, "tide_calls": 0, "spot": None, "at_spot": False, "msg": "", "wx_msg": "", "gps_msg": "",
        "next_fix": 0.0, "next_wx": 0.0, "wx_for": None, "gps_clock": 0.0}
 
 
@@ -1092,6 +1092,7 @@ def loc_load():
             if k in d:
                 LOC[k] = d[k]
         LOC["keys"]["worldtides"] = (d.get("keys") or {}).get("worldtides", "")
+        LOC["keys"]["arcgis"] = (d.get("keys") or {}).get("arcgis", "")
     except (OSError, ValueError):
         pass
 
@@ -1453,7 +1454,7 @@ def loc_view():
     near = sorted(({"id": x["id"], "d": round(dist_m(f["lat"], f["lon"], x["lat"], x["lon"]))} for x in LOC["venues"]), key=lambda z: z["d"]) if f else []
     return {"venue": {"id": v["id"], "name": v["name"]} if v else None, "how": LOC["how"], "newspot": LOC["newspot"],
             "fix": {k: f.get(k) for k in ("lat", "lon", "acc")} if f else None, "near": near, "gps": LOC["gps"], "gps_msg": LOC["gps_msg"],
-            "venues": LOC["venues"], "keys": {"worldtides": bool(LOC["keys"].get("worldtides"))},
+            "venues": LOC["venues"], "keys": {"worldtides": bool(LOC["keys"].get("worldtides")), "arcgis": bool(LOC["keys"].get("arcgis"))},
             "wx": LOC["wx"], "msg": LOC["msg"], "wx_msg": LOC["wx_msg"],
             "tide_now": tide_at((LOC["wx"] or {}).get("tides"), int(time.time() * 1000)),
             "tide_calls": LOC.get("tide_calls", 0), "tide_msg": LOC.get("tide_msg", "")}
@@ -1481,6 +1482,95 @@ def gps_setup():
     note(LOC["gps_msg"])
     LOC["next_fix"] = 0
     LOC_KICK.set()
+
+
+# ---------------- venue map: address search (OpenStreetMap Nominatim) and Google Maps links ----------------
+# Nominatim's rules (operations.osmfoundation.org/policies/nominatim): at most 1 request a second for the whole app,
+# a User-Agent naming the app, cache results, no search-as-you-type. One search per tap, sent by the Pi, cached.
+NOMINATIM = os.environ.get("IRB_NOMINATIM") or "https://nominatim.openstreetmap.org"
+GEO_UA = "IRB-Timing-Kit/%s (surf lifesaving IRB race timing; +https://github.com/Lifesavingequipment/Official-App)" % APP_VERSION
+LINK_HOSTS = ("maps.app.goo.gl", "goo.gl", "g.co", "maps.google.com", "www.google.com", "google.com", "www.google.com.au",
+              "google.com.au", "maps.google.com.au") + tuple(x for x in (os.environ.get("IRB_LINK_HOSTS") or "").split(",") if x)
+geo_lock = threading.Lock()
+GEO = {"last": 0.0, "cache": {}}
+
+
+def geo_search(q):
+    q = re.sub(r"\s+", " ", str(q or "")).strip()[:120]
+    if len(q) < 3:
+        return {"result": "Type a beach, club or address"}
+    key = q.lower()
+    if key in GEO["cache"]:
+        return {"result": "ok", "places": GEO["cache"][key]}
+    with geo_lock:                                   # one request a second for the whole kit
+        gap = 1.1 - (time.time() - GEO["last"])
+        if gap > 0:
+            time.sleep(gap)
+        GEO["last"] = time.time()
+        try:
+            rq = urllib.request.Request(NOMINATIM + "/search?" + urllib.parse.urlencode({"q": q, "format": "jsonv2", "limit": 6}),
+                                        headers={"User-Agent": GEO_UA, "Accept-Language": "en"})
+            with urllib.request.urlopen(rq, timeout=12) as r:
+                got = json.load(r)
+        except Exception as e:
+            return {"result": "Search needs internet on the Pi (%s)" % str(e)[:80]}
+    places = []
+    for x in got or []:
+        try:
+            places.append({"name": str(x.get("display_name") or "")[:160], "lat": round(float(x["lat"]), 6), "lon": round(float(x["lon"]), 6)})
+        except (KeyError, TypeError, ValueError):
+            pass
+    if len(GEO["cache"]) > 200:
+        GEO["cache"].clear()
+    GEO["cache"][key] = places
+    return {"result": "ok", "places": places}
+
+
+def link_coords(u):
+    """latitude/longitude from a Google Maps link: the pin (!3d..!4d..) first, then q=/ll=/query=, then the map centre (@..)"""
+    u = urllib.parse.unquote(urllib.parse.unquote(u or ""))
+    num = r"(-?\d{1,3}\.\d+)"
+    for pat in (r"!3d" + num + r"!4d" + num, r"[?&](?:q|ll|query|destination|center|sll)=(?:loc:)?" + num + r"\s*,\s*\+?" + num,
+                r"/search/" + num + r",\s*\+?" + num, r"/place/" + num + r",\s*\+?" + num, r"@" + num + r"," + num):
+        m = re.search(pat, u)
+        if m:
+            lat, lon = float(m.group(1)), float(m.group(2))
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                return round(lat, 6), round(lon, 6)
+    return None
+
+
+def geo_link(text):
+    text = str(text or "").strip()[:2000]
+    m = re.match(r"^\s*(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$", text)
+    if m:
+        return {"result": "ok", "lat": float(m.group(1)), "lon": float(m.group(2))}
+    um = re.search(r"https?://\S+", text)
+    if not um:
+        return {"result": "Paste a Google Maps link, or latitude, longitude"}
+    u = um.group(0)
+    c = link_coords(u)
+    if not c:
+        host = (urllib.parse.urlsplit(u).hostname or "").lower()
+        if host not in LINK_HOSTS and not host.endswith(".google.com") and not host.endswith(".google.com.au"):
+            return {"result": "That isn't a Google Maps link"}
+        try:                                         # a short link: follow it to the full one (needs internet on the Pi)
+            rq = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) IRB-Timing-Kit"})
+            with urllib.request.urlopen(rq, timeout=12) as r:
+                final = r.geturl()
+                page = r.read(300000).decode("utf-8", "ignore") if not link_coords(final) else ""
+        except Exception as e:
+            return {"result": "Couldn't open the link – the Pi needs internet for short links (%s)" % str(e)[:80]}
+        c = link_coords(final) or link_coords(page)
+        if not c:
+            qm = re.search(r"[?&]q=([^&]+)", urllib.parse.unquote(final))
+            if qm:                                   # a link to a named place with no position in it: search the name
+                r = geo_search(qm.group(1).replace("+", " "))
+                if r.get("places"):
+                    p = r["places"][0]
+                    return {"result": "ok", "lat": p["lat"], "lon": p["lon"], "name": p["name"]}
+            return {"result": "No position in that link – in Google Maps, drop a pin first, then Share › Copy link"}
+    return {"result": "ok", "lat": c[0], "lon": c[1]}
 
 
 def loc_action(d, role):
@@ -1542,6 +1632,8 @@ def loc_action(d, role):
             if d["keys"].get("worldtides") is not None:
                 LOC["keys"]["worldtides"] = str(d["keys"]["worldtides"]).strip()[:200]
                 LOC["tcache"] = {}                       # a new key: fetch tide times straight away
+            if d["keys"].get("arcgis") is not None:      # satellite map pictures (ArcGIS Location Platform, free tier)
+                LOC["keys"]["arcgis"] = re.sub(r"\s+", "", str(d["keys"]["arcgis"]))[:400]
         elif d.get("gps_setup"):
             threading.Thread(target=gps_setup, daemon=True).start()
             return "ok"
@@ -5218,6 +5310,7 @@ def snapshot(role="master", local=True, tok=None):
                           "mins": max(0, int((OWNER["open_until"] - time.time()) // 60) + 1) if OWNER["pin"] and owner_ok() else 0}
             d["kit"] = KIT["text"]
             d["remote"] = remote_view()
+            d["sat_key"] = LOC["keys"].get("arcgis") or ""
             d["upd_key"] = bool(UPD_KEY["v"])
             mail_day()
             d["report"] = {"to": REPORT["to"], "from": REPORT["from"], "last": REPORT["last"], "queued": report_queued(), "err": REPORT.get("err", ""),
@@ -5530,6 +5623,14 @@ class H(BaseHTTPRequestHandler):
             r = pico_update_action(data) if self.role() == "master" else "Only the timing desk can update the timing box"
             self.send(200, json.dumps({"result": r}))
             return
+        if self.path.startswith("/api/geo"):              # venue map: search / Google Maps link
+            if self.role() != "master":
+                self.send(200, json.dumps({"result": "Only the timing desk can do that"}))
+            elif "q" in data:
+                self.send(200, json.dumps(geo_search(data["q"])))
+            else:
+                self.send(200, json.dumps(geo_link(data.get("link"))))
+            return
         if self.path.startswith("/api/remote"):           # owner: Tailscale and Pi Connect
             r = remote_action(data) if self.role() == "master" else "Only the timing desk can do that"
             self.send(200, json.dumps({"result": r}))
@@ -5780,6 +5881,8 @@ WEB_DIR = os.path.join(BASE, "web")
 WEB_FILES = {"/": ("index.html", "text/html; charset=utf-8", False), "/index.html": ("index.html", "text/html; charset=utf-8", False),
              "/app.css": ("app.css", "text/css; charset=utf-8", False), "/app.js": ("app.js", "text/javascript; charset=utf-8", False),
              "/qrcode.js": ("qrcode.js", "text/javascript; charset=utf-8", False),
+             "/leaflet.js": ("leaflet.js", "text/javascript; charset=utf-8", False),   # the venue map (leafletjs.com, BSD-2)
+             "/leaflet.css": ("leaflet.css", "text/css; charset=utf-8", False),
              "/inter.woff2": ("inter.woff2", "font/woff2", True),      # the app's font, so it works with no internet
              "/awake.mp4": ("awake.mp4", "video/mp4", True)}           # 3 s of black, looped to keep a team manager's screen on
 WEB = {}

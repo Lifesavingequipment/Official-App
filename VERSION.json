@@ -1,18 +1,20 @@
 {
- "app": "1.40.0",
+ "app": "1.41.0",
  "pico": "3.15",
- "sha256": "cbc966fcc6b35deb0dbff8a35cbbb4ec8a57ca00c70620694e8dedf477adf424",
+ "sha256": "5581e22b195302edd9faeaf30c7909a48f690b105b12c5b52111fef686dcac81",
  "files": {
-  "officials_app.py": "cbc966fcc6b35deb0dbff8a35cbbb4ec8a57ca00c70620694e8dedf477adf424",
-  "web/app.css": "3c40d60740812b8789aead6167592f61165eb9f3611a2bb77b136ff115075394",
-  "web/app.js": "563b8e373caa00fa11848530b20c098b375513ff355f66799598003ccb729ccd",
+  "officials_app.py": "5581e22b195302edd9faeaf30c7909a48f690b105b12c5b52111fef686dcac81",
+  "web/app.css": "df9c4a7186f428df63afa07b91e6d73b280806cb367e0f1ee6a81a7447e7db97",
+  "web/app.js": "80db14aa2246463eee378b1a9177bba7cdf20aacd19a39fde32bc353de73c584",
   "web/awake.mp4": "7f975ee9a493af1fd9d1227216fc998b412f596e0a42cc78426b7d6ee8950357",
   "web/index.html": "4c2ed7e1b6dba2da691b55b12a374d956b80ba72c0bfa2ff075ae7e8dc77ef49",
   "web/inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
+  "web/leaflet.css": "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
+  "web/leaflet.js": "dc71f8a6880bc3ca1bd9fa8dc5f1af48c702dc510b0a78240a07c5feed7ce935",
   "web/qrcode.js": "a424fda1d41b54645169be5de56c896de720f088ca546a3d470dc4d66d7e069e"
  },
  "pico_sha256": "575d466541d52e3ba5d5bd321a5587637dfdab1f77f48075dd4d8ff53abd75f2",
  "notes": [
-  "Remote access: System \u203a Kit owner \u203a Owner and hire \u203a Remote access (Tailscale - open this app from your phone anywhere the kit has internet) and Backup access (Raspberry Pi Connect - a terminal in any browser). Install and sign in from the app; owner-locked"
+  "Venue map: when adding a venue, tap or drag a pin on the map, search a beach or address, or paste a Google Maps link. Satellite view with a free ArcGIS key (System \u203a Venue and weather \u203a Satellite map)"
  ]
 }

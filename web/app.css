@@ -806,3 +806,11 @@ body.bxb main{max-width:none}
 .ordl{display:flex;white-space:nowrap;gap:8px;align-items:baseline;border:2px solid var(--green);background:#dcefe3;border-radius:10px;padding:8px 10px}
 .ordl b{font-size:18px}.ordl .ok{margin-left:auto;font-weight:800}
 .warn-t{color:var(--amber,#b45309);font-weight:700}
+/* venue map */
+.vmapw{position:relative;margin:4px 0 0}
+#vmap{height:min(48vh,340px);border-radius:12px;border:1px solid var(--line,#d6dbe1);background:#e9eef3;z-index:0}
+.vmapsw{position:absolute;top:8px;right:8px;z-index:500;display:flex;gap:4px}
+.vmapsw .btn{box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.vpin div{width:28px;height:28px;border-radius:50% 50% 50% 0;background:var(--red);border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.vhit{width:100%;justify-content:flex-start;text-align:left;margin-bottom:4px;font-size:14px;white-space:normal}
+.vbox{border:1px solid var(--line,#d6dbe1);border-radius:12px;padding:10px;margin:6px 0}
