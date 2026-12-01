@@ -814,3 +814,4 @@ body.bxb main{max-width:none}
 .vpin div{width:28px;height:28px;border-radius:50% 50% 50% 0;background:var(--red);border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 2px 6px rgba(0,0,0,.4)}
 .vhit{width:100%;justify-content:flex-start;text-align:left;margin-bottom:4px;font-size:14px;white-space:normal}
 .vbox{border:1px solid var(--line,#d6dbe1);border-radius:12px;padding:10px;margin:6px 0}
+.kaddr{margin:4px 0;word-break:break-all}

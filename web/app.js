@@ -10,6 +10,28 @@ document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==
 document.addEventListener("pointerdown",()=>{ if(!wake) keepAwake(); },{once:true});
 keepAwake();
 let st=null, linkDown=false, tab="race", hist=[], histAt=0;
+// ---- find the kit on another address (home Wi-Fi number, hotspot, name.local, Tailscale) when this one stops answering ----
+// a sign-in carried across the jump (cookies belong to one address): ?irbt=<token>, then removed from the address bar
+(function(){ const m=/[?&]irbt=([0-9a-f]{8,64})/.exec(location.search); if(!m) return;
+  if(!/irb_token=/.test(document.cookie)) document.cookie="irb_token="+m[1]+"; Max-Age=31536000; Path=/; SameSite=Strict";
+  try{ history.replaceState(null,"",location.pathname+location.hash); }catch(e){} })();
+let failN=0, findAt=0, finding=false, findMsg="";
+function kitSaved(){ try{ return JSON.parse(localStorage.getItem("irb_kit")||"null")||{}; }catch(e){ return {}; } }
+function kitRemember(){ if(!st||!st.kit_id||!st.addrs) return; const o=kitSaved();
+  const old=o.id===st.kit_id?(o.addrs||[]):[], a=st.addrs.concat(old.filter(x=>st.addrs.indexOf(x)<0)).slice(0,10);
+  if(o.id!==st.kit_id||JSON.stringify(a)!==JSON.stringify(o.addrs)){ try{ localStorage.setItem("irb_kit",JSON.stringify({id:st.kit_id,addrs:a})); }catch(e){} } }
+async function findKit(){
+  if(finding||/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
+  const o=kitSaved(), here=location.origin, c=(o.addrs||[]).filter(u=>u!==here);
+  if(!o.id||!c.length) return;
+  finding=true; findAt=Date.now(); findMsg="Looking for the kit on its other addresses…";
+  const probe=u=>new Promise((ok,no)=>{ const ab=new AbortController(), t=setTimeout(()=>ab.abort(),2500);
+    fetch(u+"/api/hi",{cache:"no-store",signal:ab.signal}).then(r=>r.json()).then(j=>{ clearTimeout(t); j&&j.kit===o.id?ok(u):no(); }).catch(()=>{ clearTimeout(t); no(); }); });
+  try{ const u=await Promise.any(c.map(probe)); const m=/(?:^|; )irb_token=([0-9a-f]+)/.exec(document.cookie);
+    findMsg="Found the kit at "+u.replace(/^https?:\/\//,"")+" – moving there…"; render();
+    location.replace(u+"/"+(m?"?irbt="+m[1]:"")+location.hash); return; }
+  catch(e){ findMsg="Not found on its other addresses yet – still trying."; }
+  finding=false; }
 // phones that opened the link inside Messenger/Facebook/Instagram etc. often lose the connection: offer the real browser
 function inAppBrowser(){ const ua=navigator.userAgent||""; return /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|Line\/|Snapchat|TikTok|musical_ly|; wv\)/.test(ua); }
 function copyLink(){ const i=document.createElement("input"); i.value=location.href; document.body.appendChild(i); i.select(); let ok=false;
@@ -108,7 +130,7 @@ function crewOf(h,l){ return h&&h.crews?h.crews[String(l)]||"":""; }
 function checkOf(h,l){ return h&&st&&st.checkin&&st.checkin[h.heat_id]?st.checkin[h.heat_id][String(l)]||"":""; }
 function banner(){
   if(linkDown||!st) return `<div class="banner b-off"><div><div class="big">No link to the timing Pi</div>
-    <div class="sub">Check this device is on the timing Wi-Fi. The timing box keeps timing and saving while the link is down.</div></div></div>`;
+    <div class="sub">Check this device is on the timing Wi-Fi. The timing box keeps timing and saving while the link is down.${findMsg?"<br>"+esc(findMsg):""}</div></div></div>`;
   if(!st.connected) return `<div class="banner b-off"><div><div class="big">Timing box not connected</div>
     <div class="sub">Plug the timing box's USB cable into the Pi.</div></div></div>`;
   if(st.at_prompt) return `<div class="banner b-off"><div><div class="big">Timing program stopped</div>
@@ -2504,6 +2526,9 @@ function renderSystem(){
         if(master&&st.access&&!ownLocked) G.net+=row("App address", `<div class="sin"><input type="text" id="waddr" value="${esc(a.net.addr)}" placeholder="${esc(a.auto_url)}"></div>
             <div class="mute" style="font-size:13px">Empty = ${esc(a.auto_url)} · set it once the router gives the Pi a fixed address</div>`,
             `<button class="btn" onclick="offDo({net:{ssid:a_ssid(),pass:a_pass(),addr:$('waddr').value}},'Saved')">Save</button>`);
+        if(master&&(st.addrs||[]).length) G.net+=row("Kit addresses", `<div class="mute" style="font-size:13px">Bookmark these – if the name won't open, the number will. An open app moves to whichever one answers by itself.</div>`
+            +st.addrs.map(u=>{ const h=u.replace(/^https?:\/\//,""), lab=/^10\.42\./.test(h)||h.indexOf((st.hs_ip||"~")+":")===0?"Timing hotspot":/\.local:/.test(h)?"Name (may not open on some Android phones)":/\.ts\.net|^100\./.test(h)?"Tailscale (from anywhere)":"Wi-Fi number";
+              return `<div class="kaddr"><a href="${esc(u)}/">${esc(h)}</a> <span class="mute">${esc(lab)}</span> <button class="btn sm" onclick="qrSheet('${esc(u)}/','${esc(lab.split(" (")[0])}')">QR</button></div>`; }).join(""), "");
         if(master&&st.access) G.people+=row("Timing desk PIN", `<div class="sin"><input type="text" id="mpin" inputmode="numeric" value="${esc(a.master_pin)}" placeholder="off" style="max-width:140px"></div>
             <div class="mute" style="font-size:13px">Lets a phone or tablet do everything the Pi's own screen can · stays unlocked until Close event, New event or a new PIN · empty = off</div>`, `<button class="btn" onclick="offDo({master_pin:$('mpin').value},'Saved')">Save</button>`);
         if(st.local||!st.me) G.people+=row("Timing desk name", `<div class="sin"><input type="text" id="myname" value="${esc(myName())}" placeholder="Name or initials" style="max-width:200px"></div>
@@ -2800,8 +2825,8 @@ function powerGone(off,what){ if(off){ pwOffOpen=true; offWhat=what; $("sheetin"
 let lastKey="";
 function pageKey(){
   // redraw only when something shown has changed, so taps and open sections aren't lost
-  if(!st) return JSON.stringify([tab,linkDown,tab==="history"?hist:0]);
-  const k=[tab,linkDown,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
+  if(!st) return JSON.stringify([tab,linkDown,findMsg,tab==="history"?hist:0]);
+  const k=[tab,linkDown,findMsg,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
   k.push(st.remote,st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.box_stuck,st.practice,st.batt,st.res_flags,st.unconfirmed);
   if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
     st.state==="RACING"&&(st.elapsed||0)<5);
@@ -2959,6 +2984,7 @@ async function poll(){
     if(st.now_ms) clockOff=Math.round((st.now_ms-(t0+Date.now())/2)/1000); }
   catch(e){ linkDown=true; }
   clearTimeout(t);
+  if(linkDown){ failN++; if(failN>=4&&Date.now()-findAt>8000) findKit(); } else { failN=0; findMsg=""; kitRemember(); }
   if((tab==="history"||location.hash==="#board")&&Date.now()-histAt>3000) await loadHist();
   if(tab==="program"&&st&&(Date.now()-progAt>3000||progState()!==progSeen)) await loadProg();
   if((tab==="marshal"||location.hash==="#marshalling")&&st&&Date.now()-mAt>2500) await loadMarshal();

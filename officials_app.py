@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.41.1"
+APP_VERSION = "1.41.2"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -5426,6 +5426,8 @@ def snapshot(role="master", local=True, tok=None):
         d["claimable"] = can_claim() and not local
         d["lanes_use"] = LANES["use"]
         d["hs_ip"] = WIFI["hs_ip"] if WIFI["on"] else ""
+        d["kit_id"] = kit_id()
+        d["addrs"] = kit_addrs(official)
         d["coach"] = (COACHES.get(tok or "") or {}).get("club", "")
         if official:
             d["clubs"] = clubs_view()
@@ -5558,6 +5560,13 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_OPTIONS(self):                    # browser check before a phone asks another address "is this you?"
+        if self.path.split("?")[0] == "/api/hi":
+            self.send(204, b"", "text/plain", {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET",
+                                                "Access-Control-Allow-Private-Network": "true", "Access-Control-Max-Age": "600"})
+        else:
+            self.send(404, '{"error":"not found"}')
+
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in WEB_FILES:                  # the screens: web/ on the Pi, no internet needed
@@ -5568,6 +5577,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, web_missing_page(), "text/html; charset=utf-8")
             else:
                 self.send(404, "missing", "text/plain")
+        elif path == "/api/hi":                  # a phone that lost the kit asks each of its other addresses "is this you?"
+            self.send(200, json.dumps({"kit": kit_id()}), "application/json", {"Access-Control-Allow-Origin": "*"})
         elif self.path == "/api/ping":             # the watchdog's "is the web server answering?"
             self.send(200, "ok", "text/plain")
         elif self.path.startswith("/api/state"):
@@ -5993,6 +6004,46 @@ class H(BaseHTTPRequestHandler):
             self.send(200, json.dumps({"result": select_heat(data)}))
         else:
             self.send(404, '{"error":"not found"}')
+
+
+def kit_id():
+    """the same on every address of this kit, different on every other kit (so a phone never jumps to the other kit)"""
+    if not KIT_ID["v"]:
+        try:
+            raw = open("/etc/machine-id").read().strip()
+        except OSError:
+            raw = ""
+        KIT_ID["v"] = hashlib.sha1((raw or socket.gethostname()).encode()).hexdigest()[:12]
+    return KIT_ID["v"]
+
+
+KIT_ID = {"v": os.environ.get("IRB_KIT_ID", "")}
+
+
+def kit_addrs(official=False):
+    """every address a phone could reach this kit on: home Wi-Fi number, hotspot, name.local, Tailscale"""
+    hosts = []
+    if WIFI["on"] and WIFI["mode"] == "wifi" and WIFI["ip"]:
+        hosts.append(WIFI["ip"])
+    if INET["two"] and INET["ip"]:
+        hosts.append(INET["ip"])
+    if WIFI["on"] and WIFI["hotspot"]:
+        hosts.append(WIFI["hs_ip"] or "10.42.0.1")
+    try:
+        hn = socket.gethostname().split(".")[0]
+        if hn and hn != "localhost":
+            hosts.append(hn + ".local")
+    except OSError:
+        pass
+    if official:
+        t = REMOTE["ts"]
+        hosts += [x for x in (t.get("dns"), t.get("ip")) if x]
+    out = []
+    for h in hosts:
+        u = "http://%s:%d" % (("[%s]" % h) if ":" in h else h, HTTP_PORT)
+        if u not in out:
+            out.append(u)
+    return out[:8]
 
 
 def lan_ip():
