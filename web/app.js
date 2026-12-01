@@ -291,7 +291,8 @@ function renderRace(){
 }
 function raceWarnings(){
   let h="", pre="";
-  if(st.silent) h+=`<div class="bad-warn">Timing box not responding – check its USB cable. The last few seconds may not have been recorded here.</div>`;
+  if(st.box_stuck) h+=`<div class="bad-warn">Timing box not answering – unplug its USB cable from the Pi, wait 3 seconds and plug it back in.</div>`;
+  else if(st.silent) h+=`<div class="bad-warn">Timing box not responding – the app is trying to wake it. Check its USB cable. The last few seconds may not have been recorded here.</div>`;
   if(st.practice) pre+=`<div class="practice">PRACTICE MODE – races are not saved${isBasic()?"":" here or sent to the LiveHeats list"}.${st.min_leg_s<15?` Crews can press again after ${st.min_leg_s} s.`:""}</div>`;
   if(st.estop&&st.estop.stopped&&!st.estop.on&&st.state!=="RACING"&&st.official) h+=`<div class="bad-warn">Race ${st.estop.stopped} was stopped by the emergency stop – re-run this heat.</div>`;
   const ms=st.marsh;
@@ -519,7 +520,7 @@ function powerOkLine(){ const b=st.batt, p=st.pi_temp, w=st.pwr, x=[];
   return x.length?x.join(" · "):"No readings"; }
 function dayChecks(){
   const pg=st.program||{}, lt=st.last_test, c=[];
-  c.push({ok:st.connected&&!st.faults.length,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into the Pi":st.faults.length?"Check wiring: "+laneSock(st.faults.join(", ")):"Connected · wiring OK",home:"Timing box and buttons"});
+  c.push({ok:st.connected&&!st.faults.length&&!st.silent,label:"Timing box",hint:!st.connected?"Not connected – plug the timing box's USB cable into the Pi":st.box_stuck?"Not answering – unplug its USB cable, wait 3 seconds, plug it back in":st.silent?"Not answering – trying to wake it…":st.faults.length?"Check wiring: "+laneSock(st.faults.join(", ")):"Connected · wiring OK",home:"Timing box and buttons"});
   { const e=st.estop||{};
     c.push({ok:!!(st.connected&&e.req&&!e.on),label:"Emergency stop",hint:!st.connected?"Waiting for the timing box":!e.req?"Update the timing box program to v3.12 – the emergency stop is required to race"
       :e.on?"STOP – pressed or not connected. Twist to release, or check GP28 (pin 34) to GND":"Connected and released",btn:st.connected&&!e.req?"Updates":"",act:"sysGo('upd')",home:"Timing box and buttons"}); }
@@ -2801,7 +2802,7 @@ function pageKey(){
   // redraw only when something shown has changed, so taps and open sections aren't lost
   if(!st) return JSON.stringify([tab,linkDown,tab==="history"?hist:0]);
   const k=[tab,linkDown,st.connected,st.at_prompt,st.state,st.race,st.faults,st.lanes,st.pi_temp&&[st.pi_temp.level,Math.round(st.pi_temp.temp),st.pi_temp.max,st.pi_temp.throttled,st.pi_temp.under_volt,st.pi_temp.volt],st.batt,st.batt_cfg,st.storage,st.box&&Math.round(st.box.temp),st.batt_use,st.phones,clockBad()];
-  k.push(st.remote,st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.practice,st.batt,st.res_flags,st.unconfirmed);
+  k.push(st.remote,st.order,st.order_cmd,st.co,st.co_cmd,st.mode,st.prev,prevView,modeInfoOpen,st.role,st.official,st.test,st.test_seen,st.last_test,st.test_clash,st.confirmed,st.silent,st.box_stuck,st.practice,st.batt,st.res_flags,st.unconfirmed);
   if(tab==="race") k.push(st.pwr&&[st.pwr.d10,st.pwr.last,!!st.pwr.prev,pwPrevHide],st.setup_done,st.lanes_use,st.lanes_max,st.brand,st.join,wizOpen,joinDone,st.last_test,st.access&&st.access.net,st.sent,st.checkin,st.can_start,st.role,st.program,st.live,st.results,st.event,st.race_event,st.min_leg_s,st.app_start,finishAsk,finishSent&&Date.now()-finishSent<5000,setAsk,st.heat,st.race_heat,st.draw,st.faults_racing,st.raced,
     st.state==="RACING"&&(st.elapsed||0)<5);
   else if(tab==="results") k.push(st.results);

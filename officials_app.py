@@ -27,7 +27,7 @@ except ImportError:
     print("pyserial is not installed. Run:  sudo apt install python3-serial   then start this again.")
     sys.exit(1)
 
-APP_VERSION = "1.41.0"
+APP_VERSION = "1.41.1"
 HTTP_PORT = 8080
 PICO_PORT = None          # None = find the timing box automatically. Or e.g. "/dev/ttyACM0"
 PICO_VID = 0x2E8A         # Raspberry Pi USB vendor ID
@@ -94,6 +94,10 @@ S = {
     "estop_at": None, "estop_stopped": None,
 }
 last_rx = 0.0             # when the Pico last sent anything
+# timing box link watchdog: the box sends a beat every 3 s. Quiet for 10 s -> ask it to report in; 20 s -> reopen the
+# USB link; 35 s -> restart its program (never during a race); 60 s -> tell people to replug it. Every step is logged.
+BOXDOG = {"hello": False, "asked": 0.0, "tries": 0, "rx": 0.0, "step": 0, "cycle": 0.0, "told": False}
+DOG_ASK, DOG_REOPEN, DOG_RESET, DOG_STUCK = [float(x) for x in (os.environ.get("IRB_BOXDOG") or "10,20,35,60").split(",")]
 # Access levels. The Pi's own screen is always Master. An official's phone asks for access
 # with their name, shows a 3-digit code, and the Master approves it with a level. Everything ends
 # when the Master closes the event (or overnight). Team Manager and Results screen need nothing.
@@ -1813,7 +1817,9 @@ def power_sample(sticky_hit):
 
 def health_write(new):
     rec = {"d": datetime.now().strftime("%Y-%m-%d"), "t": datetime.now().strftime("%H:%M"), "pi_c": PITEMP["temp"],
-           "pi_v": PITEMP["volt"], "dips": new, "box_c": S.get("box_temp"), "batt": S.get("batt")}
+           "pi_v": PITEMP["volt"], "dips": new, "box_c": S.get("box_temp"), "batt": S.get("batt"),
+           "wifi": WIFI.get("name") if WIFI.get("on") else None, "router": NETDOG.get("gw_ok"),
+           "box_q": int(time.time() - BOXDOG["rx"]) if BOXDOG["rx"] else None}
     try:
         os.makedirs(DATA, exist_ok=True)
         with open(HEALTH_FILE, "a", encoding="utf-8") as fh:
@@ -1871,6 +1877,10 @@ def temp_loop():
         try:
             if time.time() - PWR["minute"] >= (int(os.environ.get("IRB_HEALTH_EVERY", "60"))):
                 PWR["minute"] = time.time()
+                try:
+                    net_dog()
+                except Exception as e:
+                    note("Wi-Fi check: %s" % str(e)[:80])
                 health_write(power_sample(PWR.pop("seen", False) or bool(PITEMP["under_volt"])))
             elif PITEMP["under_volt"]:
                 PWR["seen"] = True
@@ -2257,6 +2267,58 @@ def wifi_loop():
         time.sleep(WIFI_EVERY)
 
 
+NETDOG = {"gw_ok": None, "seen": "", "bad": 0, "retried": False}
+PING = os.environ.get("IRB_PING")          # tests: a stand-in for ping
+
+
+def gw_ok():
+    """does the router answer? (None if there's no router route, e.g. on the hotspot)"""
+    try:
+        if PING:
+            return subprocess.run([PING], capture_output=True, timeout=5).returncode == 0
+        r = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=5)
+        m = re.search(r"default via (\S+)", r.stdout or "")
+        if not m:
+            return None
+        return subprocess.run(["ping", "-c", "1", "-W", "2", m.group(1)], capture_output=True, timeout=6).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def net_dog():
+    """once a minute: on a saved Wi-Fi (not the hotspot), if the Wi-Fi drops or the router stops answering for
+    5 minutes (and it did answer before), go back to the timing hotspot so phones can always reach the kit"""
+    if not WIFI.get("on") or WIFI.get("busy") or INET.get("two") or not WIFI.get("hotspot"):
+        NETDOG.update(gw_ok=None, bad=0)
+        return
+    mode, name = WIFI.get("mode"), WIFI.get("name")
+    if mode == "hotspot":
+        NETDOG.update(gw_ok=None, bad=0, seen="", retried=False)
+        return
+    ok = gw_ok() if mode == "wifi" else None
+    NETDOG["gw_ok"] = ok
+    if mode == "wifi" and name != NETDOG["seen"]:
+        NETDOG.update(seen=name if ok else "", bad=0, retried=False)
+    if ok:
+        NETDOG.update(seen=name, bad=0, retried=False)
+        return
+    if mode == "wifi" and NETDOG["seen"] != name:
+        return                                     # this router never answered: maybe it just doesn't answer pings
+    NETDOG["bad"] += 1
+    if racing_now():
+        return
+    if mode == "wifi" and NETDOG["bad"] == 3 and not NETDOG["retried"]:
+        NETDOG["retried"] = True
+        note("Wi-Fi %s not answering for 3 minutes - reconnecting" % name)
+        nm(["connection", "up", name], timeout=60)
+        wifi_refresh()
+    elif NETDOG["bad"] >= 5 or (mode == "none" and NETDOG["bad"] >= 3):
+        note("%s - back on the timing hotspot so phones can reach the kit" % ("Lost Wi-Fi %s for 5 minutes" % name if mode == "wifi" else "No Wi-Fi for 3 minutes"))
+        NETDOG.update(bad=0, seen="", retried=False)
+        nm(["connection", "up", WIFI["hotspot"]], timeout=60)
+        wifi_refresh()
+
+
 def racing_now():
     with lock:
         return S["state"] in ("ARMED", "RACING")
@@ -2622,13 +2684,17 @@ def diagnostics():
     if IS_LINUX and shutil.which("journalctl"):
         for name, args in (("pi_restarts.txt", ["journalctl", "--list-boots", "--no-pager"]),
                            ("app_log_before_restart.txt", ["journalctl", "-b", "-1", "-u", "irb-timing", "-n", "4000", "--no-pager"]),
-                           ("pi_warnings_before_restart.txt", ["journalctl", "-b", "-1", "-p", "warning", "-n", "200", "--no-pager"]),
+                           ("pi_warnings_before_restart.txt", ["journalctl", "-b", "-1", "-p", "warning", "--since", "-2days", "-n", "20000", "--no-pager"]),
+                           ("pi_warnings_now.txt", ["journalctl", "-b", "-p", "warning", "-n", "20000", "--no-pager"]),
+                           ("wifi_log.txt", ["journalctl", "-u", "NetworkManager", "--since", "-2days", "-n", "20000", "--no-pager"]),
                            ("app_log_now.txt", ["journalctl", "-b", "-u", "irb-timing", "-n", "4000", "--no-pager"])):
             try:
                 r = subprocess.run(args, capture_output=True, text=True, timeout=20)
                 out = r.stdout or r.stderr
                 if name.startswith("app_log"):
                     out = log_clean(out)
+                elif name.startswith("pi_warnings") or name == "wifi_log.txt":
+                    out = "\n".join(ln for ln in out.splitlines() if not NOISE.search(ln))[-150000:]
                 extra[name] = out[-200000:]
             except (OSError, subprocess.SubprocessError):
                 pass
@@ -2660,6 +2726,9 @@ def power_summary():
     return out
 
 
+NOISE = re.compile(r"bgscan simple: Failed to enable signal strength monitoring|sudo\[\d+\]|pam_unix\(sudo|brcmf_cfg80211_set_power_mgmt")
+
+
 def health_table(days=2):
     """the last couple of days of Pi temperature, power and battery, one line a minute"""
     try:
@@ -2669,7 +2738,7 @@ def health_table(days=2):
         return ""
     keep = {(datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)}
     out = ["Pi health, one line a minute (a gap means the Pi was off)", "",
-           "%-10s %-5s %6s %7s %6s %6s %8s" % ("date", "time", "pi °C", "5 V", "dips", "box °C", "battery")]
+           "%-10s %-5s %6s %7s %6s %6s %8s %7s  %s" % ("date", "time", "pi °C", "5 V", "dips", "box °C", "battery", "box q s", "Wi-Fi (router answers?)")]
     f = lambda v, fmt: (fmt % v) if isinstance(v, (int, float)) else "-"
     for ln in rows:
         try:
@@ -2678,8 +2747,11 @@ def health_table(days=2):
             continue
         if r.get("d") not in keep:
             continue
-        out.append("%-10s %-5s %6s %7s %6s %6s %8s" % (r.get("d"), r.get("t"), f(r.get("pi_c"), "%.1f"), f(r.get("pi_v"), "%.2f"),
-                                                    r.get("dips") or "", f(r.get("box_c"), "%.1f"), f(r.get("batt"), "%.2f")))
+        w = r.get("wifi")
+        wtxt = "-" if w is None else (w or "(none)") + ("" if r.get("router") is None else " (yes)" if r.get("router") else " (NO)")
+        out.append("%-10s %-5s %6s %7s %6s %6s %8s %7s  %s" % (r.get("d"), r.get("t"), f(r.get("pi_c"), "%.1f"), f(r.get("pi_v"), "%.2f"),
+                                                            r.get("dips") or "", f(r.get("box_c"), "%.1f"), f(r.get("batt"), "%.2f"),
+                                                            f(r.get("box_q"), "%d"), wtxt))
     return "\n".join(out) + "\n" if len(out) > 3 else ""
 
 
@@ -4785,6 +4857,7 @@ def handle_line(line):
             except (serial.SerialException, OSError):
                 pass
         S["co_cmd"] = bool(d.get("co_cmd"))
+        BOXDOG["hello"] = True
         S["order_cmd"] = bool(d.get("order_cmd"))       # timing box v3.14+: lane order set from the beach
         S["order"] = [int(x) for x in d.get("order") or []] or None
         lg = d.get("learning")                          # v3.15: still setting the lane order after a reconnect
@@ -4953,7 +5026,11 @@ def handle_line(line):
 def safe_handle(line):
     # A bad line or a full disk must never stop the link to the Pico.
     global last_rx
-    last_rx = time.time()
+    last_rx = BOXDOG["rx"] = time.time()
+    if BOXDOG["step"]:
+        note("Timing box answering again")
+        BOXDOG.update(step=0, told=False)
+        S["box_stuck"] = False
     try:
         with lock:
             handle_line(line)
@@ -4990,6 +5067,55 @@ def serial_loop():
     PORT_FREE.set()
 
 
+def box_dog(s):
+    """keep the link to the timing box alive (called every 0.2 s from the serial loop)"""
+    if PICO_UPD["busy"] or PICO_UPD["wait"] or PICO_UPD["job"]:
+        BOXDOG["rx"] = time.time()                     # an update is talking to the box itself
+        return
+    now = time.time()
+    if not BOXDOG["hello"] and now - BOXDOG["asked"] > 4:
+        if BOXDOG["tries"] < 6:
+            s.write(b"\r\nj\r\n")                    # no hello yet: ask again
+            BOXDOG.update(asked=now, tries=BOXDOG["tries"] + 1)
+            if BOXDOG["tries"] == 2:
+                note("Timing box didn't say hello - asking again")
+        elif BOXDOG["tries"] == 6:
+            BOXDOG["tries"] = 7
+            note("Timing box isn't introducing itself - unplug its USB cable, wait 3 seconds and plug it back in")
+    q = now - (BOXDOG["rx"] or now)
+    st = BOXDOG["step"]
+    if st == 4 and now - BOXDOG["cycle"] > 120:
+        BOXDOG.update(step=0)                          # still stuck: go round again every 2 minutes, quietly
+        st = 0
+        q = max(q, DOG_ASK + 0.1)
+    say = (lambda m: note(m)) if not BOXDOG["told"] else (lambda m: None)
+    if q > DOG_ASK and st < 1:
+        BOXDOG["step"] = 1
+        say("Timing box quiet for %d s - asking it to report in" % q)
+        s.write(b"\r\nj\r\n")
+    elif q > DOG_REOPEN and st < 2:
+        BOXDOG["step"] = 2
+        say("Timing box still quiet - reopening its USB link")
+        raise serial.SerialException("timing box quiet")
+    elif q > DOG_RESET and st < 3:
+        BOXDOG["step"] = 3
+        if racing_now():
+            say("Timing box quiet during a race - not restarting it; check its USB cable")
+        else:
+            say("Timing box still quiet - restarting its program")
+            s.write(b"\r\x03")
+            time.sleep(0.1)
+            s.write(b"\x03")
+            time.sleep(0.3)
+            s.write(b"\x04")                          # soft reboot: main.py starts again
+            BOXDOG.update(hello=False, asked=now, tries=1)
+    elif q > DOG_STUCK and st < 4:
+        BOXDOG.update(step=4, cycle=now)
+        S["box_stuck"] = True
+        say("Timing box not answering - unplug its USB cable, wait 3 seconds and plug it back in")
+        BOXDOG["told"] = True
+
+
 def serial_loop_once():
     global ser, last_rx
     told = None               # last problem printed, so it isn't repeated every 2 s
@@ -5018,7 +5144,11 @@ def serial_loop_once():
             last_rx = time.time()
             told = None
             busy_since = None
+            s.write(b"\r\n")           # end any half line left in the box's input (it would spoil the j)
+            time.sleep(0.15)
             s.write(b"j\r\n")           # ask for full status
+            BOXDOG.update(hello=False, asked=time.time(), tries=1)
+            BOXDOG["rx"] = BOXDOG["rx"] or time.time()
             buf = b""
             while not STOPPING.is_set():
                 if PICO_UPD["job"]:             # timing box update: this thread owns the port meanwhile
@@ -5032,6 +5162,7 @@ def serial_loop_once():
                         with lock:
                             ser = s
                 pico_wait_check()
+                box_dog(s)
                 chunk = s.read(512)
                 if chunk:
                     buf += chunk
@@ -5272,7 +5403,8 @@ def snapshot(role="master", local=True, tok=None):
         d["prev"] = prev_race(cur_race) if MODE["v"] == "basic" else None
         for k in ("test_count", "test_last", "test_clash", "beat", "batt", "practice", "backup"):
             d[k] = S[k]
-        d["silent"] = bool(S["connected"] and S["beat"] and time.time() - last_rx > 7)
+        d["silent"] = bool(S["connected"] and S["beat"] and time.time() - (BOXDOG["rx"] or last_rx) > 7)
+        d["box_stuck"] = bool(S.get("box_stuck"))
         d["batt_old"] = bool(S["batt_at"] and time.time() - S["batt_at"] > 60)
         d["batt_cfg"] = {"cmd": S["batt_cmd"], "on": S["batt_on"]}
         d["storage"] = storage_view()

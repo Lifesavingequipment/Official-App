@@ -1,11 +1,11 @@
 {
- "app": "1.41.0",
+ "app": "1.41.1",
  "pico": "3.15",
- "sha256": "5581e22b195302edd9faeaf30c7909a48f690b105b12c5b52111fef686dcac81",
+ "sha256": "5ece69ffba517507611179590a62ab849c6593b9c7bc2da78a6e2fe2072d414d",
  "files": {
-  "officials_app.py": "5581e22b195302edd9faeaf30c7909a48f690b105b12c5b52111fef686dcac81",
+  "officials_app.py": "5ece69ffba517507611179590a62ab849c6593b9c7bc2da78a6e2fe2072d414d",
   "web/app.css": "df9c4a7186f428df63afa07b91e6d73b280806cb367e0f1ee6a81a7447e7db97",
-  "web/app.js": "80db14aa2246463eee378b1a9177bba7cdf20aacd19a39fde32bc353de73c584",
+  "web/app.js": "085eeb97a5f433d3d32ac9eea1a397a4446876170c0d58139fe655785dfba1ef",
   "web/awake.mp4": "7f975ee9a493af1fd9d1227216fc998b412f596e0a42cc78426b7d6ee8950357",
   "web/index.html": "4c2ed7e1b6dba2da691b55b12a374d956b80ba72c0bfa2ff075ae7e8dc77ef49",
   "web/inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
@@ -15,6 +15,6 @@
  },
  "pico_sha256": "575d466541d52e3ba5d5bd321a5587637dfdab1f77f48075dd4d8ff53abd75f2",
  "notes": [
-  "Venue map: when adding a venue, tap or drag a pin on the map, search a beach or address, or paste a Google Maps link. Satellite view with a free ArcGIS key (System \u203a Venue and weather \u203a Satellite map)"
+  "Kit fixes from the 1 Dec problem report: the app now notices when the timing box goes quiet and recovers it on its own (asks again, reopens USB, restarts the box program; never during a race) and tells you to replug only if that fails. Asks the box to say hello again if the first hello is garbled. If home Wi-Fi stops answering, the kit reconnects and then falls back to the Timing hotspot so phones can still reach it. Problem reports now include Wi-Fi logs and a box-quiet column."
  ]
 }
